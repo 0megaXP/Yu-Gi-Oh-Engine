@@ -55,7 +55,7 @@ what they stop and their measured value.
   (`nonengine.h`) uses for the loser's choice in a match (from 20 games each way, else against
   the whole format, else first).
 
-## The pipeline (`.github/workflows/ml.yml`, "Learn"): every 6 hours
+## The pipeline (`.github/workflows/ml.yml`, "Learn"): about every 6 hours (an hourly gate)
 
 1. **The app's data**: the player's real games from their YGO Omega replays: each game's moves
    (the replay's game messages, card ids) and the decks it keeps, without the replay's header
@@ -186,11 +186,22 @@ cancelled; one that still doesn't return is written as a replay and uploaded to 
 `ci-stuck-<run>-<job>-*.json`, and each arena process has 150 minutes, so a stuck game ends only
 its own process's games instead of the whole shard (and the run) running into the job's limit.
 
-The rules core has a budget for card scripts (tools/patches/ygopro-core/0005): about 300 million
-Lua instructions (1-2 seconds) each time the engine asks it to go on. A script past it is stopped
-like a script error, so the check it was making counts as failed, and the core logs its stack
-(`YGOE_LOG=1`). Toon Black Luster Soldier's summon check tried every combination and order of the
-monsters in the hand and on the field and ran for hours; normal checks need a tiny fraction.
+The rules core has a time budget for card scripts (tools/patches/ygopro-core/0005): 1 second
+(`YGOE_SCRIPT_MS`) each time the engine asks it to go on, a tenth once a script in the process has
+run past it (the search replays the same position in many duels). A script past it is stopped like
+a script error, so the check it was making counts as failed, and the core logs its stack
+(`YGOE_LOG=1`). Time, not Lua instructions: Toon Black Luster Soldier's summon check tries every
+combination and order of the monsters in the hand and on the field, mostly inside the core's C++
+functions it calls, and ran for hours; normal checks need a tiny fraction.
+
+The Learn workflow is started every hour; its gate job runs a real run only when none is running and
+the last one started at least 5 h 45 min ago (GitHub started fixed slots hours late and skipped the
+ones that came during a run: two runs a day instead of four). The hourly checks that don't run take
+a minute and show in the list as runs with every job skipped.
+
+Self-play starts a share of its games from real start positions (`--starts`, both decks known:
+rare in YGO Omega replays): 25% with 50 of them or more, less with fewer (one position was being
+replayed for a tenth of all positions).
 
 Self-play: 15% of the games start from a real end board (`--boards data/end_boards.jsonl
 --board-share 0.15`, the newest 3000 kept): the format deck that left it (the most cards in common,

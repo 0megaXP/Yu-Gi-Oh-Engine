@@ -7,6 +7,11 @@ every run it reports; fixes are noted on the issue they fix.
 Status: **open** (not dealt with), **watch** (expected, or to check again on the next runs),
 **fixed** (with the commit), **by design** (how it is meant to work).
 
+**Fixed on 30 Nov (73bee32)**, for the runs from 1 Dec on: the stuck games (the rules core's script
+budget counts time now: the stuck moves of 29-30 Nov end in 3-14 s), one start position replayed
+over and over (the share scales with how many there are), the schedule (an hourly gate instead of
+fixed slots), and the follow cache re-following every game after a kept value network.
+
 ---
 
 ## night-46384500258 — 30 Nov, 09:45–14:52 (Rome), scheduled (the 07:29 slot)

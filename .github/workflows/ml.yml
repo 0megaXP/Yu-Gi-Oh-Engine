@@ -9,7 +9,10 @@ name: Learn
 
 on:
   schedule:
-    - cron: "29 0,6,12,18 * * *"   # every 6 hours from 00:29 UTC (a run takes about 4.5 h, the rest is left for other pipelines)
+    # every hour: the gate job starts a real run only when none is running and the last one started
+    # at least 5 h 45 min ago (GitHub starts scheduled runs hours late and skips one that comes while
+    # another is running: fixed slots gave two runs a day instead of four)
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       hours:
@@ -19,9 +22,8 @@ on:
         description: "Self-play shards (parallel runners)"
         default: "8"
 
-concurrency:
-  group: learn
-  cancel-in-progress: false
+# (no concurrency group: the gate job keeps runs from overlapping; with the group, the hourly
+# checks would wait behind a running run and be cancelled)
 
 permissions:
   contents: write
@@ -34,7 +36,52 @@ env:
   ARENA_SHARDS: "9"          # arena runners, 4 processes x 10 games each, shared out among the new parts
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # another Learn run that is really running (its build job started: not a gate check)
+          runs=$(gh api "repos/${{ github.repository }}/actions/workflows/ml.yml/runs?per_page=30")
+          busy=$(echo "$runs" | python3 -c "
+          import json, sys
+          me = ${{ github.run_id }}
+          n = 0
+          for r in json.load(sys.stdin)['workflow_runs']:
+              if r['id'] != me and r['status'] in ('in_progress', 'queued', 'waiting', 'pending', 'requested'):
+                  n += 1
+          print(n)")
+          # the last real run's start (a run that lasted over 30 minutes; the gate checks take one)
+          since=$(echo "$runs" | python3 -c "
+          import json, sys, datetime
+          me = ${{ github.run_id }}
+          t = lambda s: datetime.datetime.fromisoformat(s.replace('Z', '+00:00'))
+          now = datetime.datetime.now(datetime.timezone.utc)
+          best = None
+          for r in json.load(sys.stdin)['workflow_runs']:
+              if r['id'] == me or r['status'] != 'completed' or not r.get('run_started_at'):
+                  continue
+              if (t(r['updated_at']) - t(r['run_started_at'])).total_seconds() < 1800:
+                  continue
+              s = t(r['run_started_at'])
+              best = s if best is None or s > best else best
+          print(int((now - best).total_seconds() / 60) if best else 100000)")
+          echo "other runs going: $busy; the last real run started $since minutes ago"
+          go=false
+          if [ "$busy" = 0 ]; then
+            if [ "${{ github.event_name }}" = workflow_dispatch ] || [ "$since" -ge 345 ]; then go=true; fi
+          fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+          echo "run: $go"
+
   build:
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
     runs-on: ubuntu-latest
     outputs:
       shards: ${{ steps.lists.outputs.shards }}
@@ -286,7 +333,8 @@ jobs:
           # the games followed before with the same upload and the same follower (the code
           # following depends on, hashed: any change there follows everything again) come from the
           # cache (follow-cache.jsonl.gz, kept by the train job); only the others are followed
-          key=$(git ls-tree -r HEAD engine/src tools/bootstrap.sh tools/patches data/passcode_map.tsv data/value_net.json | sha256sum | cut -c1-16)
+          # (not data/value_net.json: the follower doesn't use the value network)
+          key=$(git ls-tree -r HEAD engine/src tools/bootstrap.sh tools/patches data/passcode_map.tsv | sha256sum | cut -c1-16)
           gh release download ml-data --pattern 'follow-cache.jsonl.gz' 2>/dev/null || true
           if [ -s app/inputs.jsonl ]; then
             python3 tools/ml/follow_cache.py split app/inputs.jsonl follow-cache.jsonl.gz "$key" app/todo.jsonl followed ${{ matrix.runner }}

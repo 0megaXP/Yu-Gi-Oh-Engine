@@ -177,6 +177,9 @@ build/ygoe-cli selfplay examples/decks/angelechy_luna_mardelplata_2026-11.ydk ex
   --starts "$OUT/starts.jsonl" --start-share 0.5 --policy-out "$OUT/sp.pjsonl" --out "$OUT/sp.jsonl" \
   --ne-explore 0.2 --ne-out "$OUT/sp.nejsonl" --games-out "$OUT/sp.gjsonl" > "$OUT/sp.txt"
 python3 tools/ml/nonengine.py values "$OUT/sp.gjsonl" --out "$OUT/ne_values.json" > /dev/null
+# few real start positions: a share scaled down (50 for the full share), so one isn't played over and over
+n=$(grep -c '"kind":"start"' "$OUT/starts.jsonl" || true)
+grep -qE "^$n real start positions: [0-9.]+% of the games start there" "$OUT/sp.txt"
 # the pipeline following the app's uploaded games (a real 2-turn YGO Omega game, followed to the end)
 build/ygoe-cli followall examples/follow_input.jsonl --out "$OUT/fa.jsonl" --summary "$OUT/fa_sum.jsonl" > /dev/null
 # the follow cache: a game followed with the same upload and follower comes from it, unchanged

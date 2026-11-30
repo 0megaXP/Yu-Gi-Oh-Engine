@@ -338,7 +338,10 @@ int run_selfplay(const std::vector<std::string>& decks_paths, const CardDB& db, 
 	std::vector<Start> starts;
 	if(opt.count("starts"))
 		starts = load_starts(opt.at("starts"));
-	const double start_share = starts.empty() ? 0.0 : std::stod(get("start-share", "0.25"));
+	// (few start positions: a smaller share, so one position isn't played over and over and
+	// weighed far more than any other in training; the full share from 50 of them)
+	const double start_share = starts.empty() ? 0.0
+	                                          : std::stod(get("start-share", "0.25")) * std::min(1.0, starts.size() / 50.0);
 	// --boards end_boards.jsonl: real end boards (the start of turn 2 in the app's games, the cards
 	// nobody saw left out). A share of the games starts there: the player going first is the format
 	// deck the board's cards come from (the most cards in common, at least half of them), the one
@@ -385,6 +388,8 @@ int run_selfplay(const std::vector<std::string>& decks_paths, const CardDB& db, 
 	std::printf("%zu decks, %d with combo pieces; policy %s; %zu start positions\n", decks.size(),
 	            static_cast<int>(std::count_if(dk.guides.begin(), dk.guides.end(), [](auto& g) { return g != nullptr; })),
 	            policy ? "yes" : "no", starts.size());
+	if(!starts.empty())
+		std::printf("%zu real start positions: %.1f%% of the games start there\n", starts.size(), start_share * 100);
 	if(opt.count("boards"))
 		std::printf("%zu real end boards to start from (%.0f%% of the games)\n", board_starts.size(), board_share * 100);
 	int written = 0, examples = 0;
