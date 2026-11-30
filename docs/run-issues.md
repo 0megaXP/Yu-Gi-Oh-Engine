@@ -9,6 +9,88 @@ Status: **open** (not dealt with), **watch** (expected, or to check again on the
 
 ---
 
+## night-46384500258 — 30 Nov, 09:45–14:52 (Rome), scheduled (the 07:29 slot)
+
+Built 309719f. Success; kept 5a89548 (non-engine values, the format's decks, deck library).
+Added afterwards from the run's logs (the reports didn't run: the week's usage limit was reached).
+
+- **open — 6 stuck games** (selfplay3 ×2, selfplay6, selfplay8, arena5, arena6), as on 29 Nov (7
+  and 9): up from 1–2 a run before Toon (toon_diaz) joined Tri-Brigade Toon in the format on 29 Nov.
+  Most likely Toon Black Luster Soldier's expensive summon check hitting the script budget in every
+  imagined game, so a move runs past the watchdog; stuck arena processes lose their games.
+- **open — one start position replayed over and over**, as on 28 Nov: 4,150 of 43,196 positions
+  (10%) from the only real start position.
+- **open — the schedule**: started 2 h 16 min late; the 01:29 and 13:29 slots came during runs and
+  never ran, and the 19:29 slot hadn't started by 23:30. Two runs a day instead of four.
+- **watch — going second never wins for two decks**: Unchained 0 of 45 going-second lines won,
+  Toon 0 of 58, Tri-Brigade Toon 2 of 66, Radiant Typhoon 3 of 54 (the others 28–43).
+- **watch — no new games from the app** since 29 Nov (follow: all 5,661 from the cache).
+- **by design — arena**: everything pending after 1–2 runs (move policy 0.528 ± 0.035, value
+  network 0.510 ± 0.034, half strength 0.496 ± 0.032, non-engine timing 0.465 ± 0.041).
+- **harmless — 65 Node DEP0005 `Buffer()` warnings**.
+
+## night-46308094600 — 29 Nov, 21:43–02:51 (Rome), scheduled (the 19:29 slot)
+
+Built 6cdc81a. Success; kept 309719f (non-engine values, deck library).
+Added afterwards from the run's logs.
+
+- **open — 9 stuck games** (selfplay4, selfplay5 ×2, selfplay6 ×2, selfplay7, selfplay8, arena1,
+  arena7): the most so far, as on 29 Nov 08:44 (7).
+- **watch — three parts rejected at 4 runs, all at 0.50**: value network 0.505 ± 0.018, its half
+  strength 0.501 ± 0.021, non-engine timing 0.499 ± 0.021. The networks trained lately play no
+  better than the ones in use; worth a look at what they learn from if it keeps happening.
+- **open — one start position replayed over and over**: 3,826 of 40,970 positions (9%).
+- **open — the schedule**: 2 h 14 min late; the 13:29 slot came during the morning run and never ran.
+- **watch — going second rarely wins**: Unchained 2 of 44, Toon 6 of 57, Tri-Brigade Toon 7 of 66,
+  Radiant Typhoon 7 of 44.
+- **watch — fewer positions**: 40,970 (50,610 on 28 Nov): the stuck and slow moves cost self-play time.
+- **harmless — 65 Node DEP0005 `Buffer()` warnings**.
+
+## night-46239349254 — 29 Nov, 08:44–13:48 (Rome), scheduled (the 07:29 slot)
+
+Built 47024fc. Success; kept 6cdc81a (non-engine values, the format's decks, end boards, deck library).
+Added afterwards from the run's logs.
+
+- **open — 7 stuck games** (selfplay1, 2, 3, 7, arena1, 5, 6): up from 2, the first run with Toon
+  (toon_diaz) in the format next to Tri-Brigade Toon.
+- **by design — move policy rejected** after 4 runs (0.478 ± 0.024).
+- **open — one start position replayed over and over**: 3,968 of 44,922 positions (9%).
+- **open — the schedule**: 1 h 15 min late; the 01:29 slot came during the night run and never ran.
+- **watch — going second rarely wins**: Toon 3 of 61, Unchained 2 of 40, Tri-Brigade Toon 5 of 66.
+- **watch — arena 86 min** (it was 50–70): more parts tested and stuck processes waiting out their time.
+- **harmless — 65 Node DEP0005 `Buffer()` warnings**.
+
+## night-46203306444 — 29 Nov, 00:47–05:34 (Rome), scheduled (the 19:29 slot of 28 Nov)
+
+Built 4c1e534. Success; kept 47024fc (non-engine values, end boards, deck library).
+Added afterwards from the run's logs.
+
+- **open — 2 stuck games** (selfplay6, selfplay7), as on 28 Nov.
+- **noted — ml-data at 246 assets** before the run packed it (127 Deepen uploads from the app): the
+  packing brought it back down; it keeps the release far from 1000.
+- **open — one start position replayed over and over**: 3,950 of 41,748 positions (9%).
+- **open — the schedule**: started 5 h 18 min late.
+- **watch — going second rarely wins**: Unchained 1 of 39, Tri-Brigade Toon 3 of 69.
+- **harmless — 65 Node DEP0005 `Buffer()` warnings**.
+
+## night-46161246226 — 28 Nov, 16:42–21:35 (Rome), scheduled (the 13:29 slot)
+
+Built ed67ff5. Success; kept 4c1e534 (non-engine values, the format's decks, end boards, deck library).
+Added afterwards from the run's logs.
+
+- **watch — follow took 66 min again**: the follow cache was rebuilt (0 of 5,655 games from it),
+  because its key includes data/value_net.json, which the previous run changed (the half-strength
+  value network was kept). Every kept value network costs one full follow; the cache was used again
+  the next run (6 games to follow).
+- **open — 1 stuck game** (selfplay2), as on 28 Nov.
+- **open — one start position replayed over and over**: 4,016 of 41,872 positions (10%).
+- **open — the schedule**: 3 h 13 min late.
+- **noted — 3 slow games from the app's training** (`local-slow-*`, 18:09–18:39): games cut at their
+  10-minute limit (7, 3 and 7 turns), no stuck or cancelled move; their replays are uploaded.
+- **watch — going second rarely wins**: Unchained 1 of 41, Tri-Brigade Toon 8 of 62, Radiant Typhoon
+  9 of 42.
+- **harmless — 65 Node DEP0005 `Buffer()` warnings**.
+
 ## night-46093543091 — 28 Nov, 02:31–07:22 (Rome), scheduled (the 01:29 slot)
 
 Built b3103b7. Success; kept 1d50909 (value network at half strength, non-engine timing, the format's
