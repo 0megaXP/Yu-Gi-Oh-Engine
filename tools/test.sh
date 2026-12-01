@@ -64,6 +64,18 @@ YGOE_LOG=1 timeout 400 build/ygoe-cli simreplay examples/sim_stuck_toon_bls.json
   > "$OUT/tbls.txt" 2> "$OUT/tbls.err"
 grep -q "> P0 chain:" "$OUT/tbls.txt"
 grep -q "a card script ran too long and was stopped" "$OUT/tbls.err"
+echo "== a hand trap is never Normal Summoned face-up for a body (Set, or kept); it still is as Synchro/Link material"
+timeout 400 build/ygoe-cli simreplay examples/sim_brick_toon_angelechy.json --at 106 --bot normal --iterations 300 > "$OUT/ht_keep.txt" 2>/dev/null
+timeout 400 build/ygoe-cli simreplay examples/sim_toon_tribute_body.json --at 9 --bot normal --iterations 300 > "$OUT/ht_body.txt" 2>/dev/null
+for f in ht_keep ht_body; do
+  grep -q "^  > P0 idle: " "$OUT/$f.txt"
+  if grep -q "^  > P0 idle: Normal Summon " "$OUT/$f.txt"; then echo "$f: a hand trap Normal Summoned for nothing"; exit 1; fi
+done
+timeout 400 build/ygoe-cli simreplay examples/sim_brick_toon_angelechy.json --at 80 --bot normal --iterations 300 > "$OUT/ht_material.txt" 2>/dev/null
+grep -q "^  > P1 idle: Normal Summon Ash Blossom" "$OUT/ht_material.txt"
+echo "== self-play games cut at the turn limit are counted"
+printf '%s\n' '{"g":"a","z0":1,"fin":1,"arch":[98]}' '{"g":"b","z0":0.5,"fin":0,"arch":[98]}' > "$OUT/games.jsonl"
+python3 tools/ml/turn_cap.py "$OUT/games.jsonl" | grep -q "^turn limit: 1 of 2 games cut"
 echo "== self-play from a real end board: the format deck that left it goes first"
 build/ygoe-cli selfplay examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
   --games 1 --iterations 40 --turns 3 --boards examples/end_board_matching.jsonl --board-share 1 --out "$OUT/board_pos.jsonl" > "$OUT/board_sp.txt" 2>&1

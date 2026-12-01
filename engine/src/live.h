@@ -164,6 +164,8 @@ private:
 	void track_knowledge();
 	// `label` Normal Summons a hand trap that no later step of `line` (from `from`) uses.
 	bool unused_summon(const Decision& d, const std::string& label, const std::vector<Step>& line, size_t from) const;
+	// "Set <hand trap>" (a monster Set face-down)
+	bool hand_trap_set(const Decision& d, const std::string& label) const;
 	// `p` has a face-up card that can still do something this turn (worth negating).
 	bool live_target(uint8_t p) const;
 	// `p` has a face-up card with a lasting effect (a lock, a continuous effect): nothing to wait for,

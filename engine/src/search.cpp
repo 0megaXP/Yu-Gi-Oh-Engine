@@ -829,7 +829,7 @@ SearchOutput Searcher::run(const std::vector<RootState>& roots, uint8_t me, cons
 			// the other player's last, GY effects kept out of the banishment
 			w *= selection_factor(db_, dd, o);
 			if((o.kind == OptKind::Summon || o.kind == OptKind::MSet) && eval_.role(dd.player, o.code).hand_trap)
-				w *= 0.1;
+				w *= o.kind == OptKind::Summon ? 0.01 : 0.1;  // (a face-up 0 ATK body: no likelier than a Set one)
 			// The other player answering an open window (a phase change, nothing on the chain)
 			// mostly throws a card away; a random opponent doing it often makes passing the turn
 			// look good ("they'll waste their hand trap and I continue").
@@ -906,6 +906,11 @@ SearchOutput Searcher::run(const std::vector<RootState>& roots, uint8_t me, cons
 					for(size_t i = 0; i < dec.options.size(); ++i) {
 						const Option& o = dec.options[i];
 						bool block = o.kind == OptKind::MSet && eval_.role(dec.player, o.code).hand_trap;
+						// ...unless the same card can be Normal Summoned: if the line wants it on the
+						// field (a blocker, a tribute), Set beats a face-up 0 ATK body.
+						if(block)
+							for(const auto& other : dec.options)
+								block = block && !(other.kind == OptKind::Summon && other.code == o.code);
 						// Setting a Spell you could activate from the hand right now only delays it
 						// (Quick-Play Spells are the exception: they can wait for the opponent's turn).
 						if(o.kind == OptKind::SSet) {
@@ -1179,7 +1184,7 @@ double Searcher::option_weight(const Duel& duel, const Decision& dd, const Optio
 		w *= cfg.priorities->factor(dd, o, dd.player == duel.turn_player());
 	w *= selection_factor(db_, dd, o);
 	if((o.kind == OptKind::Summon || o.kind == OptKind::MSet) && eval_.role(dd.player, o.code).hand_trap)
-		w *= 0.1;
+		w *= o.kind == OptKind::Summon ? 0.01 : 0.1;
 	if(o.kind == OptKind::ToBattle && !has_attacker(duel.board(), dd.player))
 		w *= 0.01;
 	if(dd.options.size() > 1 && duel.wasted_activation(o))
@@ -1365,7 +1370,7 @@ bool Searcher::improve_line(const RootState& root, Trajectory& t, uint8_t me, co
 			w *= cfg.priorities->factor(dd, o, dd.player == duel.turn_player());
 		w *= selection_factor(db_, dd, o);
 		if((o.kind == OptKind::Summon || o.kind == OptKind::MSet) && eval_.role(dd.player, o.code).hand_trap)
-			w *= 0.1;
+			w *= o.kind == OptKind::Summon ? 0.01 : 0.1;
 		if(o.kind == OptKind::ToBattle && !has_attacker(duel.board(), dd.player))
 			w *= 0.01;
 		return w;

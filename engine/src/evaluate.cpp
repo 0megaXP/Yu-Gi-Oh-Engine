@@ -335,6 +335,30 @@ Evaluation Evaluator::evaluate(const Board& b, uint8_t me, uint8_t next, bool en
 			extra += role(p, cv.code).floats * (defending ? 1.0 : 0.4);
 			v += body + iv + extra;
 		}
+		// Tribute readiness: a monster in the hand that needs tributes to be Normal Summoned (Evil
+		// Box, Level 6) comes out only with something to tribute on the field. A spare body there (a
+		// Set monster, a hand trap, a weak one) makes it a play for the next turn: part of its worth
+		// as an attacker. (Without this, the search, which looks to the end of the opponent's reply,
+		// never Sets the tribute a turn early, and the monster stays in the hand for the duel.)
+		{
+			int spare = 0;
+			for(const auto& cv : b.mzone[p])
+				if(cv.code && cv.owner == p &&
+				   (!(cv.pos & POS_FACEUP) || role(p, cv.code).hand_trap || cv.atk < 1200 || (cv.type & TYPE_TOKEN)))
+					++spare;
+			double ready = 0;
+			if(spare > 0)
+				for(const auto& cv : b.hand[p]) {
+					const CardInfo* c = db_.get(cv.code);
+					if(!c || !(c->type & TYPE_MONSTER) || c->is_extra_deck() || (c->type & TYPE_SPSUMMON) || role(p, cv.code).hand_trap)
+						continue;
+					const int need = c->lv() >= 7 ? 2 : c->lv() >= 5 ? 1 : 0;
+					if(need == 0 || spare < need)
+						continue;
+					ready = std::max(ready, 0.2 + 0.5 * std::min(c->atk, 4000) / 4000.0);
+				}
+			v += ready;
+		}
 		for(const auto& cv : b.szone[p]) {
 			if(!cv.code)
 				continue;
