@@ -103,6 +103,7 @@ int usage() {
 	             "  ygoe-cli reachscan <a.ydk> [b.ydk ...] [--shard I/N] [--out reach.tsv]\n"
 	             "  ygoe-cli triggers <deck.ydk | passcode ...>   (each card's triggers, classified)\n"
 	             "  ygoe-cli duel <deck0.ydk> <deck1.ydk> [--bot0 easy|normal|strong] [--bot1 ...] [--turns N] [--seed S] [--save replay.json]\n"
+	             "                [--lib0 lib.json --lib1 lib.json] [--policy policy.json] [--name0 N --name1 N]   (--save: the app's duel replay)\n"
 	             "  ygoe-cli learn <deck.ydk> [opponent.ydk ...] --dir DIR [--minutes 10] [--iterations 200] [--turns 12]\n"
 	             "  ygoe-cli train-net <positions.jsonl> [...] --out value_net.json [--init net.json] [--epochs 60]\n"
 	             "  ygoe-cli simreplay <replay.json> [--at N]   (a duel saved from the app's simulator)\n"
@@ -910,12 +911,24 @@ int main(int argc, char** argv) {
 			auto v = json::Value::parse(ls.str());
 			live.set_guide(p, std::make_shared<PieceGuide>(parse_library(db, v.is_array() ? v : v["library"]), &db));
 		}
+		// --policy policy.json: the move policy (the nightly one: data/policy.json), like the app's bots
+		if(a.has("policy")) {
+			auto q = std::make_shared<Policy>(db);
+			std::ifstream pf(a.get("policy", ""));
+			std::stringstream ps;
+			ps << pf.rdbuf();
+			if(q->from_json(ps.str()) && q->trained())
+				live.set_policy(q);
+		}
 		uint32_t max_turns = static_cast<uint32_t>(std::stoi(a.get("turns", "4")));
+		std::vector<std::string> full_log;  // (for --save: the app's replay keeps the duel log)
 		auto print_log = [&] {
 			std::string st = live.state_json();
 			auto v = json::Value::parse(st);
-			for(auto& line : v["log"].items())
+			for(auto& line : v["log"].items()) {
 				std::printf("%s\n", line.str().c_str());
+				full_log.push_back(line.str());
+			}
 		};
 		print_log();
 		int moves = 0;
@@ -932,9 +945,30 @@ int main(int argc, char** argv) {
 		double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 		if(a.has("save")) {
 			std::ofstream out(a.get("save", ""));
-			out << "{\"format\":\"ygo-sandbox-replay\",\"version\":1,\"setup\":" << live.setup_json() << ",\"responses\":[";
+			// the app's duel replay (AppViewModel.saveDuelReplay): names (--name0/--name1, else the
+			// deck files), the bots' levels, the end (turn, Life Points, winner) and the duel's log
+			auto b = live.duel().board();
+			auto stem = [](const std::string& f) {
+				std::string s = f.substr(f.find_last_of("/\\") + 1);
+				return s.substr(0, s.rfind('.'));
+			};
+			const std::string names[2] = {a.get("name0", stem(a.pos[1])), a.get("name1", stem(a.pos[2]))};
+			auto level_name = [](BotLevel l) { return l == BotLevel::Strong ? "STRONG" : l == BotLevel::Easy ? "EASY" : "NORMAL"; };
+			out << "{\"format\":\"ygo-sandbox-replay\",\"version\":1,\"app\":\"ygoe-cli\",\"engine\":" << "\"ygoe-cli\""
+			    << ",\"mode\":\"BOT_VS_BOT\",\"names\":[" << json::quote(names[0]) << "," << json::quote(names[1]) << "],\"levels\":[\""
+			    << level_name(lv[0]) << "\",\"" << level_name(lv[1]) << "\"],\"human\":-1,\"bottom\":0,\"turn\":" << live.duel().turn()
+			    << ",\"phase\":\"\",\"lp\":[" << b.lp[0] << "," << b.lp[1] << "],\"winner\":"
+			    << (live.duel().ended() ? static_cast<int>(live.duel().winner()) : -1) << ",\"setup\":" << live.setup_json() << ",\"responses\":[";
 			for(size_t i = 0; i < live.history().size(); ++i)
 				out << (i ? "," : "") << "\"" << hex(live.history()[i]) << "\"";
+			out << "],\"log\":[";
+			for(size_t i = 0; i < full_log.size(); ++i) {
+				std::string l = full_log[i];
+				for(int p = 0; p < 2; ++p)
+					for(size_t at; (at = l.find("[P" + std::to_string(p) + "]")) != std::string::npos;)
+						l.replace(at, 4, names[p]);
+				out << (i ? "," : "") << json::quote(l);
+			}
 			out << "]}\n";
 		}
 		auto b = live.duel().board();
