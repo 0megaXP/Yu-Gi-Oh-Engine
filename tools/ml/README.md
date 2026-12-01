@@ -194,13 +194,15 @@ a script error, so the check it was making counts as failed, and the core logs i
 combination and order of the monsters in the hand and on the field, mostly inside the core's C++
 functions it calls, and ran for hours; normal checks need a tiny fraction.
 
-Each Learn run starts the next one as it ends (the `next` job, `chained=true`): that run's gate job
-waits until 5 h 45 min after the previous start (at most 2 hours), then runs. GitHub's schedule
-alone wasn't enough: it started fixed slots hours late, skipped the ones that came during a run (two
-runs a day instead of four), and after the switch to an hourly cron didn't fire at all for 9 hours.
-The hourly cron stays as a backup: its gate runs a real run only when none is running and the last
-one started at least 5 h 45 min ago (after a cancelled run, which doesn't start the next one, or a
-run that died). The hourly checks that don't run take a minute and show as runs with every job skipped.
+Each Learn run starts the next one as it ends (the `next` job, `chained=true`), and that run's gate
+job lets it go at once: runs follow each other back to back, about 5 hours each (until 1 Dec the gate
+held a run until 5 h 45 min after the previous start, for a 6-hour rhythm: an idle wait of up to an
+hour). Only after a run that lasted under 30 minutes (it failed early: a broken build would start run
+after run) does the gate wait an hour first. GitHub's schedule alone wasn't enough: it started fixed
+slots hours late, skipped the ones that came during a run (two runs a day instead of four), and after
+the switch to an hourly cron didn't fire at all for 9 hours. The hourly cron stays as a backup: its
+gate runs a real run only when none is running and the last one ended over an hour ago (after a
+cancelled run, which doesn't start the next one, or a run that died). The hourly checks that don't run take a minute and show as runs with every job skipped.
 
 Self-play starts a share of its games from real start positions (`--starts`, both decks known:
 rare in YGO Omega replays): 25% with 50 of them or more, less with fewer (one position was being
