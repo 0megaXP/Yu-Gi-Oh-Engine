@@ -17,6 +17,48 @@ starts the next one as it ends, waiting until 5 h 45 min after its start; the ho
 
 ---
 
+## night-46646901531 — 1 Dec, 13:31–14:55 (Rome), started by hand
+
+Built 8488a7d (hand traps with ATK). Cancelled in the gate; nothing built, nothing kept, no `next` job.
+
+- **noted — cancelled while waiting in the gate**: started by hand as a chained run while
+  night-46608521640 was still in arena; its gate waited 111 min (the old "5 h 45 min after the previous
+  start" wait) and was cancelled after 84 min, when 87183b8 (chained runs start at once) was pushed
+  and night-46661593900 started by hand. No build, so it cost only a runner sleeping.
+- **watch — the gate counted "other runs going: 0"** while night-46608521640 was running, because it was
+  dispatched with that run as its `after` (the parent is left out of the count). Right for a run started
+  by `next`, but a hand start with `after` set to a run still in self-play would overlap it.
+
+## night-46608521640 — 1 Dec, 09:36–14:37 (Rome), started by hand
+
+Built 0b9aca1 (run issues of night-46539215782). Success; kept 7739f77 (value network at half strength
+0.555, non-engine values, the format's decks, end boards, deck library); publish ran (46658213983).
+
+- **open — the hourly backup still never fires**, as on 30 Nov and 1 Dec 00:44: not one `schedule` run since
+  30 Nov 09:45 Rome, though the `17 * * * *` cron has been in ml.yml since 411f51e. This run started 3 h 55
+  min after the previous one ended (by hand). The new `next` job (c429e2b) was not in this run's commit,
+  so the chain starts with night-46661593900 (also by hand, 18 min after this run ended).
+- **fixed (411f51e) — the follow cache**: all 5,661 games taken from it, 0 to follow; follow 0.4 min (65 min on
+  1 Dec 00:44). Same 73,942 positions, 33.3% of moves followed, 789 games to the end.
+- **watch — 7.1% of games cut at the turn limit** (71 of 994; 70 of 990 last run). Unchained 12.2% (8.4%),
+  Tri-Brigade 11.4% (10.0%), Ryzeal 10.5% (9.2%), Toon 9.7% (12.3%), Elfnote 7.3%. Built before the 1 Dec
+  hand-trap/tribute fix (c3835f9, 8488a7d): the next run is the first to show its effect.
+- **watch — going second rarely wins**, as on 1 Dec 00:44: Tri-Brigade Toon 2 of 56 going-second pieces in a
+  line that won (5 of 57), Unchained 5 of 46 (1 of 42), Toon 6 of 51 (0 of 59), Radiant Typhoon 8 of 42 (16 of
+  46: worse), Ryzeal Toon 18 of 56 (10 of 56).
+- **watch — no new games from the app**, as on 30 Nov and 1 Dec 00:44: still 5,661 followed games and 1,906
+  real end boards, no new `local-pos-*` (the app uploaded `inputs-*`, `app-pieces.json`, `app-policy.json`
+  at 12:07–12:13 Rome).
+- **by design — arena**: value network at half strength kept, 0.545 ± 0.023 (3 runs, 120 pairs; 0.555
+  tonight); the full-strength value network (0.505 ± 0.021, 180 pairs) stops being tested with it. Move policy
+  rejected after 4 runs: 0.510 ± 0.024 (160 pairs; 0.464 tonight, down from 0.526). Non-engine timing still
+  pending, 0.501 ± 0.023 (3 runs, 120 pairs).
+- **fixed (411f51e) — stuck games**: 0 `ci-stuck-*` and 0 `local-slow-*` since the previous run; arena 80 min
+  (77).
+- **noted — format decks unchanged** (same 8 archetypes; the files' dates moved a day, with small list
+  changes). Shared pool 24,449 pieces (23,687), 939 found this run; the app's copy 8,200 (7,987).
+- **harmless — 65 Node DEP0005 `Buffer()` warnings**.
+
 ## night-46539215782 — 1 Dec, 00:44–05:41 (Rome), started by hand
 
 Built 411f51e (the fixes of the open run issues). Success; kept c54c12e (non-engine values, the
