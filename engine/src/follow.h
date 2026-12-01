@@ -39,6 +39,7 @@ struct FollowInput {
 	int max_trials = 3000; // options tried in all (a bound on the time a game takes)
 	int max_ms = 60000;    // time a game may take; past it, what was followed is kept
 	int max_idle = 300;    // moves in a row that match nothing the replay shows: it stops there
+	bool want_replay = false;  // also give the game as followed, as a replay (FollowResult::replay)
 };
 
 // Raised whenever the follower follows more of the games (or fixes what it writes): the app sends
@@ -59,6 +60,10 @@ struct FollowResult {
 	std::string stopped;        // why it stopped ("" when complete)
 	int stop_turn = 0;          // the turn it stopped in (1 = the first)
 	std::string stop_next;      // the recorded events it couldn't reproduce from there (card ids)
+	// With FollowInput::want_replay: the part followed as a replay the simulator can rebuild and
+	// the engine review ({"setup","responses","recorded"}: steps as live.h ReplayStep; "recorded"
+	// is, per engine player, the replay's player), "" when nothing was followed.
+	std::string replay;
 	std::string to_json() const;
 };
 

@@ -1,4 +1,5 @@
 #include "follow.h"
+#include "live.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1358,6 +1359,7 @@ FollowResult Follower::run() {
 	// the deepest point reached: what is kept when the game can't be followed to its end
 	size_t best = cur;
 	std::vector<Pos> best_pos;
+	std::vector<Step> best_hist;  // the answers that reached it
 	auto battle_locked = [&](size_t from) {
 		const Decision& d = duel_->decision();
 		if(d.type != DecisionType::Idle || d.player != duel_->turn_player() || duel_->phase() != PHASE_MAIN1)
@@ -1381,11 +1383,15 @@ FollowResult Follower::run() {
 		if(cur > best || best_pos.empty()) {
 			best = cur;
 			best_pos = pos_;
+			if(in_.want_replay)
+				best_hist = hist_;
 		}
 		if(duel_->ended() || cur >= rec_.size() || rest_is_end(cur)) {
 			res.complete = true;
 			best = cur;
 			best_pos = pos_;
+			if(in_.want_replay)
+				best_hist = hist_;
 			break;
 		}
 		if(duel_->decision().type == DecisionType::None) {
@@ -1527,6 +1533,20 @@ FollowResult Follower::run() {
 	}
 	cur = std::max(cur, best);
 	pos_ = std::move(best_pos);
+	if(in_.want_replay && !best_hist.empty()) {
+		std::vector<ReplayStep> steps;
+		for(const auto& h : best_hist) {
+			ReplayStep st;
+			st.top = h.deck_top;
+			st.player = h.player;
+			st.codes = h.codes;
+			st.answer = h.response;
+			steps.push_back(std::move(st));
+		}
+		res.replay = "{\"format\":\"ygo-sandbox-replay\",\"version\":2,\"source\":\"ygo-omega\",\"setup\":" + setup_to_json(setup_) +
+		             ",\"responses\":" + replay_steps_json(steps) + ",\"recorded\":[" + std::to_string(0 ^ flip) + "," +
+		             std::to_string(1 ^ flip) + "],\"complete\":" + (res.complete ? "true" : "false") + "}";
+	}
 	if(!res.complete && cur < rec_.size()) {
 		// where it stopped: the turn, and the recorded events it couldn't reproduce (card ids only)
 		for(size_t j = 0; j < cur; ++j)
@@ -1598,7 +1618,10 @@ std::string FollowResult::to_json() const {
 	o << "{\"positions\":" << positions << ",\"events\":" << events << ",\"followed\":" << followed << ",\"turns\":" << turns
 	  << ",\"turns_followed\":" << turns_followed << ",\"complete\":" << (complete ? "true" : "false") << ",\"winner\":" << winner
 	  << ",\"stopped\":" << json::quote(stopped) << ",\"follow_version\":" << kFollowVersion << ",\"stop_turn\":" << stop_turn << ",\"stop_next\":" << json::quote(stop_next)
-	  << ",\"jsonl\":" << json::quote(jsonl) << "}";
+	  << ",\"jsonl\":" << json::quote(jsonl);
+	if(!replay.empty())
+		o << ",\"replay\":" << replay;
+	o << "}";
 	return o.str();
 }
 
@@ -1828,6 +1851,7 @@ std::string follow_selftest(const CardDB& db, ScriptCache& scripts, const Deck& 
 		in.decks[p] = *dk[p];
 	}
 	in.game = "selftest";
+	in.want_replay = std::getenv("YGOE_FOLLOW_REPLAY") != nullptr;
 	FollowResult r = follow_replay(db, scripts, in);
 	if(!std::getenv("YGOE_FOLLOW_JSONL"))
 		r.jsonl.clear();

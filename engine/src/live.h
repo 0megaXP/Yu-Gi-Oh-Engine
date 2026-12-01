@@ -22,6 +22,20 @@ namespace json { class Value; }
 // A saved simulator duel (the app's replay file, or LiveDuel::setup_json()): its setup.
 bool setup_from_json(const json::Value& v, DuelSetup& out, std::string* error = nullptr);
 std::string hex(const std::vector<uint8_t>& bytes);
+// A setup as JSON (seed, flags, both players' Decks in order, hands, placed cards).
+std::string setup_to_json(const DuelSetup& setup);
+
+// One step of a replay: an answer to the core's decision, or (a YGO Omega replay rebuilt by the
+// follower, follow.h) cards put on top of a player's Deck so the recorded draws come in order.
+struct ReplayStep {
+	bool top = false;
+	uint8_t player = 0;
+	std::vector<uint32_t> codes;   // top: the cards, first drawn first
+	std::vector<uint8_t> answer;   // otherwise
+};
+// A replay's "responses": hex strings (answers) and {"top":player,"codes":[...]} objects.
+bool replay_steps_from_json(const json::Value& v, std::vector<ReplayStep>& out, std::string* error = nullptr);
+std::string replay_steps_json(const std::vector<ReplayStep>& steps);
 bool unhex(const std::string& s, std::vector<uint8_t>& out);
 
 class LiveDuel {
@@ -122,6 +136,14 @@ public:
 	// answers given so far, hex. state_json() carries the setup once and each new answer once.
 	std::string setup_json() const;
 	const std::vector<std::vector<uint8_t>>& history() const { return history_; }
+	// A replay's position for watching it: the first `upto` steps applied (the core's answers as
+	// recorded, nothing resolved on top), the log and moves only of the last one. ok() false when
+	// a step can't be applied any more (the engine plays it differently now).
+	LiveDuel(const CardDB& db, ScriptCache& scripts, const DuelSetup& setup, const std::vector<ReplayStep>& steps, size_t upto);
+	size_t replay_at() const { return replay_at_; }
+	// One more step of a replay (false: it can't be played any more).
+	bool apply_step(const ReplayStep& st);
+	size_t replay_of() const { return replay_of_; }
 
 private:
 	void begin(const Deck& d0, const Deck& d1);
@@ -165,6 +187,8 @@ private:
 	int threads_ = 0;
 	std::unique_ptr<Searcher> searcher_;
 	std::vector<std::vector<uint8_t>> history_;
+	size_t replay_at_ = 0, replay_of_ = 0;  // watching a replay: steps applied, steps in all
+	void drop_events();
 	bool setup_sent_ = false;
 	size_t history_sent_ = 0;
 	std::vector<std::string> log_;

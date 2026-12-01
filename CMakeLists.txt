@@ -56,6 +56,7 @@ add_library(ygoe STATIC
   engine/src/selfplay.cpp
   engine/src/nettrain.cpp
   engine/src/learn.cpp
+  engine/src/review.cpp
   engine/src/policy.cpp
   engine/src/combo.cpp
   engine/src/pieces.cpp

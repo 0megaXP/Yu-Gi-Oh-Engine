@@ -83,6 +83,8 @@ class YgoEngine private constructor(private var handle: Long) : Closeable {
         decks: List<Pair<List<Long>, List<Long>>?>,
         game: String,
         perTurn: Int = 6,
+        /** Also give the game as followed as a replay ([FollowResult.replay]) to watch and review. */
+        wantReplay: Boolean = false,
         onProgress: ((Progress) -> Unit)? = null,
     ): FollowResult {
         val enc = java.util.Base64.getEncoder()
@@ -93,12 +95,14 @@ class YgoEngine private constructor(private var handle: Long) : Closeable {
             }))
             .put("game", game)
             .put("per_turn", perTurn)
+            .put("want_replay", wantReplay)
         val o = Parse.checked(runNative(onProgress) { YgoNative.followReplay(it, req.toString()) })
         return FollowResult(
             positions = o.optInt("positions"), jsonl = o.optString("jsonl"),
             events = o.optInt("events"), followed = o.optInt("followed"),
             turns = o.optInt("turns"), turnsFollowed = o.optInt("turns_followed"),
             complete = o.optBoolean("complete"), winner = o.optInt("winner", -1), stopped = o.optString("stopped"),
+            replay = o.optJSONObject("replay")?.toString(),
             stopTurn = if (o.has("stop_turn")) o.optInt("stop_turn") else -1, stopNext = o.optString("stop_next"),
             followVersion = o.optInt("follow_version", 1),
         )
@@ -167,6 +171,53 @@ class YgoEngine private constructor(private var handle: Long) : Closeable {
             if (d == 0L) throw EngineException(YgoNative.lastError().ifEmpty { "could not start the duel" })
             LiveDuel(d)
         }
+
+    /**
+     * A replay (the simulator's saved .json, or [FollowResult.replay]) rebuilt up to step [upto]
+     * (its "responses", -1: all of them): a duel to look at, whose first state shows what that
+     * step did ([DuelState.replayAt] / [DuelState.replayOf]). Close it when done. Throws when a
+     * step can't be played any more (an engine that plays the game differently now).
+     */
+    suspend fun openReplay(replay: String, upto: Int): LiveDuel =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val req = JSONObject().put("replay", JSONObject(replay)).put("replay_to", upto)
+            val d = YgoNative.liveCreate(live(), req.toString())
+            if (d == 0L) throw EngineException(YgoNative.lastError().ifEmpty { "could not open the replay" })
+            LiveDuel(d)
+        }
+
+    /**
+     * The engine's review of a replay: at each decision of [players], the position searched as
+     * that player saw it ([iterations] each), and what it would play next to what was played.
+     */
+    suspend fun reviewReplay(
+        replay: String,
+        players: List<Int> = listOf(0, 1),
+        iterations: Int = 400,
+        onProgress: ((Progress) -> Unit)? = null,
+    ): ReplayReview {
+        val req = JSONObject().put("task", "review").put("replay", JSONObject(replay))
+            .put("players", JSONArray(players)).put("iterations", iterations)
+        val text = runNative(onProgress) { YgoNative.analyze(it, req.toString()) }
+        val o = runCatching { Parse.checked(text) }.getOrElse { e ->
+            throw if (e.message.orEmpty().startsWith("deck must be")) EngineException("this engine can't review yet: update the engine") else e
+        }
+        if (!o.has("moments")) throw EngineException("this engine can't review yet: update the engine")
+        val moments = o.optJSONArray("moments")?.let { a ->
+            (0 until a.length()).map { i ->
+                val m = a.getJSONObject(i)
+                ReviewMoment(
+                    step = m.optInt("step"), turn = m.optInt("turn"), player = m.optInt("player"), type = m.optString("type"),
+                    played = m.optString("played"), playedMean = if (m.isNull("played_mean")) null else m.optDouble("played_mean"),
+                    best = m.optString("best"), bestMean = m.optDouble("best_mean"), loss = m.optDouble("loss"),
+                    top = m.optJSONArray("top")?.let { t ->
+                        (0 until t.length()).map { k -> t.getJSONObject(k).let { x -> ReviewOption(x.optString("label"), x.optDouble("mean"), x.optInt("visits")) } }
+                    } ?: emptyList(),
+                )
+            }
+        } ?: emptyList()
+        return ReplayReview(o.optInt("decisions"), o.optInt("reviewed"), o.optBoolean("cancelled"), moments)
+    }
 
     /**
      * Reference end boards for [deck]: the engine plays [hands] random opening hands going first

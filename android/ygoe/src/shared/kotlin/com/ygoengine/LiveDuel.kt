@@ -171,6 +171,9 @@ data class DuelState(
     val chain: List<DuelChainLink> = emptyList(),
     /** Null with an engine that can't save replays. */
     val record: DuelRecord? = null,
+    /** Watching a replay ([YgoEngine.openReplay]): the steps applied and the steps in all (0 otherwise). */
+    val replayAt: Int = 0,
+    val replayOf: Int = 0,
 )
 
 internal object DuelParse {
@@ -261,6 +264,8 @@ internal object DuelParse {
             picks = picks,
             chain = chain,
             record = record,
+            replayAt = o.optJSONObject("replay")?.optInt("at") ?: 0,
+            replayOf = o.optJSONObject("replay")?.optInt("of") ?: 0,
         )
     }
 }

@@ -81,6 +81,19 @@ for l in open(sys.argv[1]):
         json.dump(d['replay'],open(sys.argv[2],'w')); sys.exit(0)
 sys.exit('no replay in slow_games.jsonl')" "$OUT/slowmove/slow_games.jsonl" "$OUT/slow_replay.json"
 build/ygoe-cli simreplay "$OUT/slow_replay.json" > /dev/null
+echo "== imported replays: a YGO Omega-style recording followed into a replay, rebuilt, reviewed"
+YGOE_FOLLOW_REPLAY=1 build/ygoe-cli followtest examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
+  --seed 4 --turns 4 | tail -1 > "$OUT/followed.json"
+python3 - "$OUT" <<'PY'
+import json, sys
+out = sys.argv[1]
+r = json.loads(open(out + "/followed.json").read())
+assert r.get("replay") and r["replay"]["responses"], "the follower gave no replay"
+json.dump(r["replay"], open(out + "/followed_replay.json", "w"))
+json.dump({"task": "review", "replay": r["replay"], "players": [0], "iterations": 30}, open(out + "/review.json", "w"))
+PY
+build/ygoe-cli simreplay "$OUT/followed_replay.json" | grep -q "^after"
+build/ygoe-cli json analyze "$OUT/review.json" | grep -q '"reviewed":[1-9]'
 echo "== simulator replays: a saved duel is rebuilt with the same log, and targets are shown"
 build/ygoe-cli duel examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
   --bot0 easy --bot1 easy --turns 4 --seed 11 --save "$OUT/sim.json" | grep -v "^  >\|bot decisions\|^$" > "$OUT/sim.txt"

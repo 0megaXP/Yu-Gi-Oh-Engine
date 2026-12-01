@@ -766,19 +766,15 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "%s\n", err.empty() ? "not a replay" : err.c_str());
 			return 1;
 		}
-		std::vector<std::vector<uint8_t>> responses;
-		for(const auto& r : v["responses"].items()) {
-			responses.emplace_back();
-			if(!unhex(r.str(), responses.back())) {
-				std::fprintf(stderr, "bad response %zu\n", responses.size() - 1);
-				return 1;
-			}
+		std::vector<ReplayStep> responses;  // answers, and (a YGO Omega replay) Deck-top steps
+		if(!replay_steps_from_json(v["responses"], responses, &err)) {
+			std::fprintf(stderr, "%s\n", err.c_str());
+			return 1;
 		}
 		size_t at = std::min(responses.size(), static_cast<size_t>(std::stoul(a.get("at", std::to_string(responses.size())))));
 		if(a.has("bot")) {
 			// What the bot would answer at decision `at` (and on, for --moves N), YGOE_BOT_DEBUG for its search.
-			responses.resize(at);
-			LiveDuel live(db, scripts, setup, responses);
+			LiveDuel live(db, scripts, setup, responses, at);
 			if(!live.ok()) {
 				std::fprintf(stderr, "%s\n", live.error().c_str());
 				return 1;
@@ -850,16 +846,20 @@ int main(int argc, char** argv) {
 		}
 		flush();
 		for(size_t i = 0; i < at; ++i) {
+			if(responses[i].top) {
+				d.set_deck_top(responses[i].player, responses[i].codes);
+				continue;
+			}
 			const Decision& dec = d.decision();
 			std::string label;
 			for(const auto& o : dec.options)
-				if(o.response == responses[i])
+				if(o.response == responses[i].answer)
 					label = o.label;
 			std::string placing;  // a zone choice: the card it places (the rules core's hint)
 			if(dec.type == DecisionType::Place && dec.hint > 1000 && db.get(static_cast<uint32_t>(dec.hint)))
 				placing = " [" + db.name(static_cast<uint32_t>(dec.hint)) + "]";
 			std::printf("  > [%zu] P%d: %s%s\n", i, dec.player, label.empty() ? "(answer)" : label.c_str(), placing.c_str());
-			if(!d.respond(responses[i])) {
+			if(!d.respond(responses[i].answer)) {
 				std::fprintf(stderr, "answer %zu rejected: the engine plays this duel differently now\n", i);
 				return 1;
 			}

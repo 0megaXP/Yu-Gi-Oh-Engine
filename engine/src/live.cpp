@@ -148,6 +148,87 @@ LiveDuel::LiveDuel(const CardDB& db, ScriptCache& scripts, const DuelSetup& setu
 	steps_turn_ = duel_->turn();
 }
 
+LiveDuel::LiveDuel(const CardDB& db, ScriptCache& scripts, const DuelSetup& setup, const std::vector<ReplayStep>& steps,
+                   size_t upto)
+    : db_(db), scripts_(scripts), rng_(setup.seed[0] * 7919 + 17) {
+	for(int p = 0; p < 2; ++p) {
+		sc_.decks[p].main = setup.players[p].main;
+		sc_.decks[p].main.insert(sc_.decks[p].main.end(), setup.players[p].hand.begin(), setup.players[p].hand.end());
+		sc_.decks[p].extra = setup.players[p].extra;
+		sc_.hand_known[p] = false;
+	}
+	sc_.seed = setup.seed[0];
+	setup_ = setup;
+	replaying_ = true;
+	begin(sc_.decks[0], sc_.decks[1]);
+	replaying_ = false;
+	if(!ok_)
+		return;
+	upto = std::min(upto, steps.size());
+	replay_of_ = steps.size();
+	for(size_t i = 0; i < upto; ++i) {
+		if(i + 1 == upto && i > 0)
+			drop_events();  // the state shows what the last step did
+		if(!apply_step(steps[i])) {
+			ok_ = false;
+			error_ = "step " + std::to_string(i) + " of the replay can't be played any more";
+			return;
+		}
+	}
+	// what a raw answer or a Deck-top step left in the core's queues (respond_internal takes its own)
+	{
+		auto lines = duel_->take_log();
+		log_.insert(log_.end(), lines.begin(), lines.end());
+		auto players = duel_->take_log_players();
+		log_players_.insert(log_players_.end(), players.begin(), players.end());
+		auto acts = duel_->take_activations();
+		for(auto& a : acts)
+			a.after += static_cast<uint32_t>(moves_.size());
+		activations_.insert(activations_.end(), acts.begin(), acts.end());
+		auto picks = duel_->take_picks();
+		for(auto& k : picks)
+			k.after += static_cast<uint32_t>(moves_.size());
+		picks_.insert(picks_.end(), picks.begin(), picks.end());
+		auto moves = duel_->take_moves();
+		moves_.insert(moves_.end(), moves.begin(), moves.end());
+	}
+	replay_at_ = upto;
+	steps_turn_ = duel_->turn();
+}
+
+bool LiveDuel::apply_step(const ReplayStep& st) {
+	if(st.top) {
+		duel_->set_deck_top(st.player, st.codes);
+		return true;
+	}
+	const Decision& d = duel_->decision();
+	size_t at = d.options.size();
+	for(size_t k = 0; k < d.options.size() && at == d.options.size(); ++k)
+		if(d.options[k].response == st.answer)
+			at = k;
+	if(at < d.options.size() && respond_internal(at))
+		return true;
+	if(duel_->respond(st.answer)) {  // an answer not among the options (a free-form one)
+		history_.push_back(st.answer);
+		track_knowledge();
+		return true;
+	}
+	return false;
+}
+
+void LiveDuel::drop_events() {
+	duel_->take_log();
+	duel_->take_log_players();
+	duel_->take_moves();
+	duel_->take_activations();
+	duel_->take_picks();
+	log_.clear();
+	log_players_.clear();
+	moves_.clear();
+	activations_.clear();
+	picks_.clear();
+}
+
 void LiveDuel::set_guide(int player, std::shared_ptr<const PieceGuide> g) {
 	const uint8_t p = static_cast<uint8_t>(player & 1);
 	// A deck whose going-second lines break the board but rarely won (PieceGuide::Plan::grind): it wins over several turns,
@@ -1524,6 +1605,8 @@ std::string LiveDuel::state_json() {
 		o << "]}";
 	}
 	o << "],\"step\":" << history_.size();
+	if(replay_of_ > 0)
+		o << ",\"replay\":{\"at\":" << replay_at_ << ",\"of\":" << replay_of_ << "}";
 	if(!setup_sent_) {
 		o << ",\"setup\":" << setup_json();
 		setup_sent_ = true;
@@ -1565,7 +1648,9 @@ bool unhex(const std::string& s, std::vector<uint8_t>& out) {
 	return true;
 }
 
-std::string LiveDuel::setup_json() const {
+std::string LiveDuel::setup_json() const { return setup_to_json(setup_); }
+
+std::string setup_to_json(const DuelSetup& setup_) {
 	std::ostringstream o;
 	o.imbue(std::locale::classic());
 	auto list = [&](const std::vector<uint32_t>& v) {
@@ -1590,6 +1675,42 @@ std::string LiveDuel::setup_json() const {
 	}
 	o << "]}";
 	return o.str();
+}
+
+bool replay_steps_from_json(const json::Value& v, std::vector<ReplayStep>& out, std::string* error) {
+	out.clear();
+	for(const auto& r : v.items()) {
+		ReplayStep st;
+		if(r.is_object()) {
+			st.top = true;
+			st.player = static_cast<uint8_t>(r["top"].integer(0) & 1);
+			for(const auto& c : r["codes"].items())
+				st.codes.push_back(static_cast<uint32_t>(c.integer()));
+		} else if(!unhex(r.str(), st.answer)) {
+			if(error)
+				*error = "bad step " + std::to_string(out.size());
+			return false;
+		}
+		out.push_back(std::move(st));
+	}
+	return true;
+}
+
+std::string replay_steps_json(const std::vector<ReplayStep>& steps) {
+	std::string o = "[";
+	for(size_t i = 0; i < steps.size(); ++i) {
+		const ReplayStep& st = steps[i];
+		o += i ? "," : "";
+		if(st.top) {
+			o += "{\"top\":" + std::to_string(st.player) + ",\"codes\":[";
+			for(size_t k = 0; k < st.codes.size(); ++k)
+				o += (k ? "," : "") + std::to_string(st.codes[k]);
+			o += "]}";
+		} else {
+			o += "\"" + hex(st.answer) + "\"";
+		}
+	}
+	return o + "]";
 }
 
 bool setup_from_json(const json::Value& v, DuelSetup& out, std::string* error) {

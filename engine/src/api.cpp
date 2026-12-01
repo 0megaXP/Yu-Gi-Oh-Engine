@@ -4,6 +4,7 @@
 #include <fstream>
 #include "valuenet.h"
 #include "learn.h"
+#include "review.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -278,6 +279,24 @@ std::string Engine::analyze(const std::string& request) {
 		return error_json(err.empty() ? "request must be a JSON object" : err);
 	if(req["task"].str() == "learn" || req["task"].str() == "contribute" || req["task"].str() == "deepen")
 		return learn(req);
+	if(req["task"].str() == "review") {
+		// a replay reviewed decision by decision (review.h)
+		ReviewConfig rc;
+		const Value& r = req["replay"];
+		if(!setup_from_json(r["setup"], rc.setup, &err) || !replay_steps_from_json(r["responses"], rc.steps, &err))
+			return error_json(err.empty() ? "review: no replay" : err);
+		if(req["players"].is_array()) {
+			rc.players = 0;
+			for(const auto& p : req["players"].items())
+				rc.players |= 1 << (p.integer(0) & 1);
+		}
+		rc.iterations = static_cast<int>(req["iterations"].integer(400));
+		rc.cancel = &cancel_;
+		rc.progress = [this](int done, int total) { set_progress("Reviewing", done, total); };
+		std::string out = review_replay(db_, *scripts_, rc);
+		set_progress("idle", 0, 0);
+		return out;
+	}
 
 	Scenario sc;
 	for(int p = 0; p < 2; ++p)
@@ -572,11 +591,28 @@ LiveDuel* Engine::create_live(const std::string& request, std::string& error) {
 		return nullptr;
 	}
 	Value req = Value::parse(request, &error);
+	LiveDuel* live = nullptr;
 	Deck d[2];
-	for(int p = 0; p < 2; ++p)
-		if(!read_deck(req["decks"][p], d[p], error, db_))
+	if(req["replay"].is_object()) {
+		// a saved or imported replay, rebuilt up to step "replay_to" (default: all of it)
+		const Value& r = req["replay"];
+		DuelSetup setup;
+		std::vector<ReplayStep> steps;
+		if(!setup_from_json(r["setup"], setup, &error) || !replay_steps_from_json(r["responses"], steps, &error))
 			return nullptr;
-	auto* live = new LiveDuel(db_, *scripts_, d[0], d[1], static_cast<uint64_t>(req["seed"].integer(1)));
+		for(int p = 0; p < 2; ++p) {
+			d[p].main = setup.players[p].main;
+			d[p].main.insert(d[p].main.end(), setup.players[p].hand.begin(), setup.players[p].hand.end());
+			d[p].extra = setup.players[p].extra;
+		}
+		const long to = req["replay_to"].integer(-1);
+		live = new LiveDuel(db_, *scripts_, setup, steps, to < 0 ? steps.size() : static_cast<size_t>(to));
+	} else {
+		for(int p = 0; p < 2; ++p)
+			if(!read_deck(req["decks"][p], d[p], error, db_))
+				return nullptr;
+		live = new LiveDuel(db_, *scripts_, d[0], d[1], static_cast<uint64_t>(req["seed"].integer(1)));
+	}
 	if(!live->ok()) {
 		error = live->error();
 		delete live;
@@ -885,6 +921,7 @@ std::string Engine::follow_replay(const std::string& request) {
 	}
 	in.game = req["game"].str();
 	in.per_turn = static_cast<int>(req["per_turn"].integer(6));
+	in.want_replay = req["want_replay"].boolean(false);
 	in.max_trials = static_cast<int>(req["max_trials"].integer(3000));
 	in.max_ms = static_cast<int>(req["max_ms"].integer(60000));
 	return follow_replay_impl(in);

@@ -683,6 +683,8 @@ data class FollowResult(
     val stopNext: String = "",
     /** The follower's version (raised when it follows more of the games): the app sends its games again when it rises. */
     val followVersion: Int = 1,
+    /** With wantReplay: the part followed as a replay ([YgoEngine.openReplay], [YgoEngine.reviewReplay]), or null. */
+    val replay: String? = null,
 )
 
 
@@ -770,3 +772,25 @@ data class SessionReport(
     val pieces: Int,
     val cancelled: Boolean,
 )
+
+/** One decision of a reviewed replay: what was played and what the engine's search preferred. */
+data class ReviewMoment(
+    val step: Int,
+    val turn: Int,
+    val player: Int,
+    val type: String,
+    val played: String,
+    /** The deciding player's win chance (0..1) after what was played, as the search saw it; null when it never tried it. */
+    val playedMean: Double?,
+    val best: String,
+    val bestMean: Double,
+    /** How much better the engine's choice looked (bestMean - playedMean; 0 when they agree). */
+    val loss: Double,
+    val top: List<ReviewOption>,
+) {
+    val agrees: Boolean get() = best == played
+}
+
+data class ReviewOption(val label: String, val mean: Double, val visits: Int)
+
+data class ReplayReview(val decisions: Int, val reviewed: Int, val cancelled: Boolean, val moments: List<ReviewMoment>)
