@@ -60,7 +60,11 @@ public:
 	// answer isn't legal any more.
 	LiveDuel(const CardDB& db, ScriptCache& scripts, const DuelSetup& setup, const std::vector<std::vector<uint8_t>>& answers);
 	// The player a person controls (-1 = none). Their zone choices are asked, not answered automatically.
-	void set_human(int player) { human_ = player; }
+	void set_human(int player) {
+		human_ = player;
+		if(duel_)
+			duel_->set_every_zone_for(player);
+	}
 	bool ok() const { return ok_; }
 	const std::string& error() const { return error_; }
 
@@ -68,7 +72,11 @@ public:
 	// Log lines produced since the previous call are included once.
 	std::string state_json();
 	// Answers the current decision with option `index`. False if it is not a legal answer.
+	// A person's Card / Tribute / Sum selection can also be made card by card (state_json's
+	// "pick"): kPickToggle + k picks or unpicks its card k, kPickConfirm answers with the cards
+	// picked (when they make a legal selection), kPickClear unpicks them all.
 	bool respond(size_t index);
+	static constexpr size_t kPickToggle = 1000000, kPickConfirm = 2000000, kPickClear = 2000001;
 	// Lets the bot answer the current decision. Returns the chosen label ("" if nothing to do).
 	std::string bot_move(BotLevel level);
 	void cancel() { cancel_ = true; }
@@ -172,6 +180,7 @@ public:
 private:
 	void begin(const Deck& d0, const Deck& d1);
 	bool respond_internal(size_t index);
+	bool respond_option(const Option& opt);
 	void auto_resolve();
 	int choose(BotLevel level);
 	// The plan's next non-Set, non-Normal-Summon play available now, when plan_[at] is one of those (-1: none).
@@ -223,6 +232,7 @@ private:
 	size_t history_sent_ = 0;
 	std::vector<std::string> log_;
 	int human_ = -1;
+	std::vector<uint32_t> picked_;  // a person's selection so far (respond: kPickToggle)
 	std::vector<int8_t> log_players_;
 	std::vector<Duel::Move> moves_;
 	std::vector<Duel::Activation> activations_;

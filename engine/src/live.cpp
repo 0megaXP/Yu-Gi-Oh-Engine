@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <sstream>
 
 #include "json.h"
@@ -43,6 +44,18 @@ const char* pos_text(uint32_t pos) {
 	if(pos & POS_DEFENSE)
 		return "def";
 	return "atk";
+}
+
+// A Card / Tribute / Sum answer: the picked cards' indices (the rules core's format).
+std::vector<uint8_t> select_indices(const std::vector<uint32_t>& idx) {
+	std::vector<uint8_t> out(8 + 4 * idx.size());
+	int32_t type = 0;
+	uint32_t n = static_cast<uint32_t>(idx.size());
+	std::memcpy(out.data(), &type, 4);
+	std::memcpy(out.data() + 4, &n, 4);
+	for(size_t i = 0; i < idx.size(); ++i)
+		std::memcpy(out.data() + 8 + 4 * i, &idx[i], 4);
+	return out;
 }
 
 const char* kind_text(OptKind k) {
@@ -298,7 +311,14 @@ bool LiveDuel::respond_internal(size_t index) {
 	const Decision& d = duel_->decision();
 	if(duel_->ended() || index >= d.options.size())
 		return false;
-	Option opt = d.options[index];
+	return respond_option(d.options[index]);
+}
+
+bool LiveDuel::respond_option(const Option& answer) {
+	const Decision& d = duel_->decision();
+	if(duel_->ended())
+		return false;
+	Option opt = answer;
 	const uint8_t who = d.player;
 	const DecisionType type = d.type;
 	const bool minor = d.minor;
@@ -308,6 +328,7 @@ bool LiveDuel::respond_internal(size_t index) {
 	   (type == DecisionType::Idle || type == DecisionType::Chain || type == DecisionType::EffectYesNo))
 		last_action_[who] = opt.code;
 	history_.push_back(opt.response);
+	picked_.clear();
 	track_knowledge();
 	if(duel_->turn() != steps_turn_) {
 		steps_turn_ = duel_->turn();
@@ -369,6 +390,47 @@ void LiveDuel::auto_resolve() {
 bool LiveDuel::respond(size_t index) {
 	if(!ok_)
 		return false;
+	// a person's selection, card by card (state_json's "pick")
+	if(index >= kPickToggle) {
+		const Decision& d = duel_->decision();
+		if(!d.pick || duel_->ended())
+			return false;
+		if(index == kPickClear) {
+			picked_.clear();
+			return true;
+		}
+		if(index == kPickConfirm) {
+			if(!duel_->pick_ready(picked_))
+				return false;
+			Option opt;
+			opt.kind = OptKind::Select;
+			std::vector<uint32_t> idx = picked_;
+			std::sort(idx.begin(), idx.end());
+			opt.response = select_indices(idx);
+			for(auto k : idx) {
+				const PickCard& c = d.pick->cards[k];
+				opt.label += (opt.label.empty() ? "" : " + ") + db_.name(c.code);
+				if(!opt.code)
+					opt.code = c.code, opt.con = c.con, opt.loc = c.loc;
+				opt.codes.push_back(c.code), opt.locs.push_back(c.loc), opt.seqs.push_back(c.seq), opt.cons.push_back(c.con);
+			}
+			if(!respond_option(opt))
+				return false;
+			auto_resolve();
+			return true;
+		}
+		const size_t k = index - kPickToggle;
+		if(k >= d.pick->cards.size())
+			return false;
+		auto it = std::find(picked_.begin(), picked_.end(), static_cast<uint32_t>(k));
+		if(it != picked_.end())
+			picked_.erase(it);
+		else if(picked_.size() < d.pick->max)
+			picked_.push_back(static_cast<uint32_t>(k));
+		else
+			return false;
+		return true;
+	}
 	if(!respond_internal(index))
 		return false;
 	auto_resolve();
@@ -1632,8 +1694,12 @@ std::string LiveDuel::state_json() {
 	for(int p = 0; p < 2; ++p) {
 		auto list = [&](const std::vector<CardView>& v) {
 			std::string s = "[";
-			for(size_t i = 0; i < v.size(); ++i)
-				s += (i ? "," : "") + card_json(v[i].code);
+			for(size_t i = 0; i < v.size(); ++i) {
+				// (its slot in the pile, which the options' places name; face-up: a Pendulum in the Extra Deck)
+				std::string c = card_json(v[i].code);
+				c.pop_back();
+				s += (i ? "," : "") + c + ",\"s\":" + std::to_string(v[i].seq) + ((v[i].pos & POS_FACEUP) ? ",\"up\":true}" : "}");
+			}
 			return s + "]";
 		};
 		auto zones = [&](const std::vector<CardView>& v, int slots) {
@@ -1687,12 +1753,58 @@ std::string LiveDuel::state_json() {
 		}
 		o << "{\"player\":" << int(d.player) << ",\"type\":" << quote(decision_name(d.type)) << ",\"prompt\":"
 		  << quote(prompt) << ",\"options\":[";
+		auto place = [](uint8_t con, uint8_t loc, uint32_t seq) {
+			return "{\"p\":" + std::to_string(con) + ",\"l\":" + std::to_string(loc) + ",\"s\":" + std::to_string(seq) + "}";
+		};
 		for(size_t i = 0; i < d.options.size(); ++i) {
 			const Option& opt = d.options[i];
 			o << (i ? "," : "") << "{\"label\":" << quote(opt.label) << ",\"code\":" << db_.official_id(opt.code)
-			  << ",\"kind\":\"" << kind_text(opt.kind) << "\"}";
+			  << ",\"kind\":\"" << kind_text(opt.kind) << "\"";
+			// where the option's card is, for the board: the card to click (and its effect's text)
+			if(opt.loc && opt.codes.empty())
+				o << ",\"place\":" << place(opt.con, opt.loc, opt.seq);
+			if(opt.desc) {
+				const std::string e = db_.description(opt.desc);
+				if(!e.empty())
+					o << ",\"effect\":" << quote(e);
+			}
+			// a whole selection: its cards
+			if(!opt.codes.empty()) {
+				o << ",\"cards\":[";
+				for(size_t k = 0; k < opt.codes.size(); ++k)
+					o << (k ? "," : "") << place(k < opt.cons.size() ? opt.cons[k] : d.player, opt.locs[k], opt.seqs[k]);
+				o << "]";
+			}
+			// a zone (one zone to pick): the zone
+			if(d.type == DecisionType::Place && opt.response.size() == 3)
+				o << ",\"zone\":" << place(opt.response[0], opt.response[1], opt.response[2]);
+			// a battle position: the position (POS_*)
+			if(d.type == DecisionType::Position && opt.response.size() == 4) {
+				int32_t pos = 0;
+				std::memcpy(&pos, opt.response.data(), 4);
+				o << ",\"pos\":" << pos;
+			}
+			o << "}";
 		}
-		o << "]}";
+		o << "]";
+		// A person's Card, Tribute or Sum selection: every card that can be picked, picked one by one
+		// (respond: kPickToggle + card, kPickConfirm, kPickClear), since the options above are a capped list.
+		if(d.pick && static_cast<int>(d.player) == human_) {
+			const PickChoices& pk = *d.pick;
+			o << ",\"pick\":{\"min\":" << pk.min << ",\"max\":" << pk.max << ",\"cancelable\":" << (pk.cancelable ? "true" : "false")
+			  << ",\"sum\":" << (d.type == DecisionType::Sum ? std::to_string(pk.acc) : std::string("0"))
+			  << ",\"at_least\":" << (pk.at_least ? "true" : "false") << ",\"cards\":[";
+			for(size_t k = 0; k < pk.cards.size(); ++k) {
+				const PickCard& c = pk.cards[k];
+				o << (k ? "," : "") << "{\"code\":" << db_.official_id(c.code) << ",\"name\":" << quote(db_.name(c.code))
+				  << ",\"place\":" << place(c.con, c.loc, c.seq) << ",\"param\":" << c.param << "}";
+			}
+			o << "],\"picked\":[";
+			for(size_t k = 0; k < picked_.size(); ++k)
+				o << (k ? "," : "") << picked_[k];
+			o << "],\"ready\":" << (duel_->pick_ready(picked_) ? "true" : "false") << "}";
+		}
+		o << "}";
 	}
 	o << ",\"log\":[";
 	for(size_t i = 0; i < log_.size(); ++i)
@@ -1708,10 +1820,31 @@ std::string LiveDuel::state_json() {
 		  << int(mv.to_loc) << "," << mv.to_seq << "," << mv.to_pos << "]}";
 	}
 	o << "],\"activations\":[";
-	for(size_t i = 0; i < activations_.size(); ++i) {
-		const Duel::Activation& a = activations_[i];
-		o << (i ? "," : "") << "{\"code\":" << db_.official_id(a.code) << ",\"place\":[" << int(a.con) << "," << int(a.loc)
-		  << "," << a.seq << "," << a.pos << "],\"after\":" << a.after << "}";
+	{
+		bool first = true;
+		for(const auto& a : activations_) {
+			if(a.attack)
+				continue;
+			o << (first ? "" : ",") << "{\"code\":" << db_.official_id(a.code) << ",\"place\":[" << int(a.con) << "," << int(a.loc)
+			  << "," << a.seq << "," << a.pos << "],\"after\":" << a.after << "}";
+			first = false;
+		}
+	}
+	// attacks, for the attack animation: the attacker and its target (null: a direct attack)
+	o << "],\"attacks\":[";
+	{
+		bool first = true;
+		for(const auto& a : activations_) {
+			if(!a.attack)
+				continue;
+			o << (first ? "" : ",") << "{\"from\":[" << int(a.con) << "," << int(a.loc) << "," << a.seq << "," << a.pos << "],\"to\":";
+			if(a.tloc)
+				o << "[" << int(a.tcon) << "," << int(a.tloc) << "," << a.tseq << ",0]";
+			else
+				o << "null";
+			o << ",\"after\":" << a.after << "}";
+			first = false;
+		}
 	}
 	auto place = [](uint8_t con, uint8_t loc, uint32_t seq, uint32_t pos) {
 		return "[" + std::to_string(con) + "," + std::to_string(loc) + "," + std::to_string(seq) + "," + std::to_string(pos) + "]";

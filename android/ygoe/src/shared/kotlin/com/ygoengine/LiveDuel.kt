@@ -31,6 +31,15 @@ class LiveDuel internal constructor(private var handle: Long) : Closeable {
     /** Answers the current decision with option [index]; returns false if that is not allowed now. */
     suspend fun respond(index: Int): Boolean = call { YgoNative.liveRespond(it, index) }
 
+    /**
+     * A person's Card, Tribute or Sum selection made card by card ([DuelDecision.pick]): picks or
+     * unpicks its card [index], answers with the cards picked once they make a legal selection
+     * ([DuelPickChoices.ready]), or unpicks them all. False when not allowed now.
+     */
+    suspend fun togglePick(index: Int): Boolean = respond(PICK_TOGGLE + index)
+    suspend fun confirmPick(): Boolean = respond(PICK_CONFIRM)
+    suspend fun clearPick(): Boolean = respond(PICK_CLEAR)
+
     /** Lets the bot answer the current decision (for whichever player has to decide). Returns its move. */
     suspend fun botMove(level: BotLevel): String = call { YgoNative.liveBot(it, level.wire) }
 
@@ -48,6 +57,12 @@ class LiveDuel internal constructor(private var handle: Long) : Closeable {
         }
     }
 
+    private companion object {
+        const val PICK_TOGGLE = 1_000_000
+        const val PICK_CONFIRM = 2_000_000
+        const val PICK_CLEAR = 2_000_001
+    }
+
     private suspend fun <T> call(f: (Long) -> T): T = withContext(Dispatchers.Default) {
         lock.withLock {
             check(handle != 0L) { "duel is closed" }
@@ -58,7 +73,8 @@ class LiveDuel internal constructor(private var handle: Long) : Closeable {
 
 // ------------------------------------------------------------------ state
 
-data class DuelCard(val code: Long, val name: String)
+/** A card in a hand or pile. [slot]: its place there (-1 from older engines); [faceUp]: a face-up Pendulum in the Extra Deck. */
+data class DuelCard(val code: Long, val name: String, val slot: Int = -1, val faceUp: Boolean = false)
 
 /** A card in a Monster or Spell & Trap Zone. [position] is "atk", "def" or "set". */
 data class ZoneCard(
@@ -86,9 +102,51 @@ data class PlayerState(
     val spells: List<ZoneCard?>,
 )
 
-data class DuelOption(val label: String, val code: Long, val kind: String)
+/**
+ * One answer to a decision. [kind]: summon, spsummon, mset, sset, reposition, activate, attack,
+ * battle, main2, end, select, yes, no, pass, choose. Engines from Dec 2026 also say where things are:
+ * [place] the card the answer is about, [cards] the cards of a whole selection, [zone] the zone
+ * picked (zone choices), [position] the battle position (POS_* bits, position choices), [effect]
+ * the effect's own text.
+ */
+data class DuelOption(
+    val label: String,
+    val code: Long,
+    val kind: String,
+    val place: DuelPlace? = null,
+    val effect: String = "",
+    val cards: List<DuelPlace> = emptyList(),
+    val zone: DuelPlace? = null,
+    val position: Int = 0,
+)
 
-data class DuelDecision(val player: Int, val type: String, val prompt: String, val options: List<DuelOption>)
+/** A card a selection can pick ([DuelPickChoices]); [param]: what it counts for (Tributes, Levels). */
+data class PickableCard(val code: Long, val name: String, val place: DuelPlace, val param: Int)
+
+/**
+ * A person's Card, Tribute or Sum selection, picked card by card ([LiveDuel.togglePick]): between
+ * [min] and [max] cards, the ones [picked] so far (indices into [cards]), [ready] when they make a
+ * legal selection. [sum]: the total a Sum selection needs (exactly, or [atLeast]).
+ */
+data class DuelPickChoices(
+    val min: Int,
+    val max: Int,
+    val cancelable: Boolean,
+    val sum: Int,
+    val atLeast: Boolean,
+    val cards: List<PickableCard>,
+    val picked: List<Int>,
+    val ready: Boolean,
+)
+
+data class DuelDecision(
+    val player: Int,
+    val type: String,
+    val prompt: String,
+    val options: List<DuelOption>,
+    /** A person's selection to make card by card (engines from Dec 2026); null otherwise. */
+    val pick: DuelPickChoices? = null,
+)
 
 /** A place on the board: player, location (ygopro LOCATION_* bits), slot and position. */
 data class DuelPlace(val player: Int, val location: Int, val sequence: Int, val position: Int) {
@@ -111,6 +169,9 @@ data class DuelMove(val code: Long, val from: DuelPlace, val to: DuelPlace)
 
 /** A card or effect activated at [place]; [afterMoves] of this state's [DuelState.moves] came before it. */
 data class DuelActivation(val code: Long, val place: DuelPlace, val afterMoves: Int)
+
+/** An attack: the attacker at [from], its target at [to] (null: a direct attack); [afterMoves] as for [DuelActivation]. */
+data class DuelAttack(val from: DuelPlace, val to: DuelPlace?, val afterMoves: Int)
 
 /**
  * A card an effect targets ([target]), or picks without targeting (shown by its script), at
@@ -167,6 +228,8 @@ data class DuelState(
     val activations: List<DuelActivation> = emptyList(),
     /** Cards targeted or picked by effects since the previous state, in order. */
     val picks: List<DuelPick> = emptyList(),
+    /** Attacks declared since the previous state, in order (engines from Dec 2026). */
+    val attacks: List<DuelAttack> = emptyList(),
     /** The chain as it stands now (being built or resolving), link 1 first; empty when none. */
     val chain: List<DuelChainLink> = emptyList(),
     /** Null with an engine that can't save replays. */
@@ -178,7 +241,11 @@ data class DuelState(
 
 internal object DuelParse {
     private fun cards(a: JSONArray?): List<DuelCard> =
-        if (a == null) emptyList() else (0 until a.length()).map { a.getJSONObject(it).let { o -> DuelCard(o.optLong("code"), o.optString("name")) } }
+        if (a == null) emptyList() else (0 until a.length()).map {
+            a.getJSONObject(it).let { o -> DuelCard(o.optLong("code"), o.optString("name"), o.optInt("s", -1), o.optBoolean("up")) }
+        }
+
+    private fun spot(o: JSONObject?): DuelPlace? = o?.let { DuelPlace(it.optInt("p"), it.optInt("l"), it.optInt("s"), 0) }
 
     private fun slots(a: JSONArray?): List<ZoneCard?> =
         if (a == null) emptyList() else (0 until a.length()).map { i ->
@@ -212,7 +279,30 @@ internal object DuelParse {
                 type = d.optString("type"),
                 prompt = d.optString("prompt"),
                 options = (0 until opts.length()).map { i ->
-                    opts.getJSONObject(i).let { DuelOption(it.optString("label"), it.optLong("code"), it.optString("kind")) }
+                    opts.getJSONObject(i).let {
+                        DuelOption(
+                            it.optString("label"), it.optLong("code"), it.optString("kind"), spot(it.optJSONObject("place")),
+                            it.optString("effect"),
+                            it.optJSONArray("cards")?.let { c -> (0 until c.length()).mapNotNull { k -> spot(c.optJSONObject(k)) } } ?: emptyList(),
+                            spot(it.optJSONObject("zone")), it.optInt("pos"),
+                        )
+                    }
+                },
+                pick = d.optJSONObject("pick")?.let { p ->
+                    val cs = p.optJSONArray("cards")
+                    DuelPickChoices(
+                        min = p.optInt("min"), max = p.optInt("max"), cancelable = p.optBoolean("cancelable"), sum = p.optInt("sum"),
+                        atLeast = p.optBoolean("at_least"),
+                        cards = cs?.let { a ->
+                            (0 until a.length()).map { k ->
+                                a.getJSONObject(k).let { c ->
+                                    PickableCard(c.optLong("code"), c.optString("name"), spot(c.optJSONObject("place")) ?: DuelPlace(0, 0, 0, 0), c.optInt("param"))
+                                }
+                            }
+                        } ?: emptyList(),
+                        picked = p.optJSONArray("picked")?.let { a -> (0 until a.length()).map { a.optInt(it) } } ?: emptyList(),
+                        ready = p.optBoolean("ready"),
+                    )
                 },
             )
         }
@@ -232,6 +322,11 @@ internal object DuelParse {
         fun pick(x: JSONObject) = DuelPick(x.optLong("code"), x.optString("name"), place(x.optJSONArray("place")),
             x.optBoolean("target"), x.optInt("link"), x.optLong("source"), x.optInt("after"))
         val picks = o.optJSONArray("picks")?.let { a -> (0 until a.length()).map { pick(a.getJSONObject(it)) } } ?: emptyList()
+        val attacks = o.optJSONArray("attacks")?.let { a ->
+            (0 until a.length()).map { i ->
+                a.getJSONObject(i).let { x -> DuelAttack(place(x.optJSONArray("from")), x.optJSONArray("to")?.let { place(it) }, x.optInt("after")) }
+            }
+        } ?: emptyList()
         val chain = o.optJSONArray("chain")?.let { a ->
             (0 until a.length()).map { i ->
                 a.getJSONObject(i).let { c ->
@@ -262,6 +357,7 @@ internal object DuelParse {
             moves = moves,
             activations = activations,
             picks = picks,
+            attacks = attacks,
             chain = chain,
             record = record,
             replayAt = o.optJSONObject("replay")?.optInt("at") ?: 0,

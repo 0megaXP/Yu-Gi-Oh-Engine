@@ -867,6 +867,86 @@ int main(int argc, char** argv) {
 		o << "{\"setup\":" << live.setup_json() << ",\"responses\":[]}\n";
 		return 0;
 	}
+	if(cmd == "humanplay") {
+		// A duel where player 0 answers like the app's person would from the state JSON alone:
+		// a random action, and every Card / Tribute / Sum selection picked card by card ("pick").
+		// Checks that each card action says where its card is. Bots play player 1.
+		if(a.pos.size() < 3)
+			return usage();
+		Engine engine(a.get("data", "data"), a.get("scripts", "third_party/CardScripts"));
+		const std::string req = "{\"decks\":[" + ydk_json(a.pos[1]) + "," + ydk_json(a.pos[2]) + "],\"human\":0,\"seed\":" +
+		                        a.get("seed", "3") + "}";
+		std::string err;
+		std::unique_ptr<LiveDuel> live(engine.create_live(req, err));
+		if(!live) {
+			std::fprintf(stderr, "%s\n", err.c_str());
+			return 1;
+		}
+		std::mt19937 rng(static_cast<unsigned>(std::stoul(a.get("seed", "3"))));
+		int human = 0, picks = 0, placed = 0, unplaced = 0, zones = 0, positions = 0, steps = 0;
+		const int turns = std::stoi(a.get("turns", "6"));
+		while(steps++ < 3000) {
+			const json::Value st = json::Value::parse(live->state_json());
+			const json::Value& d = st["decision"];
+			if(!d.is_object() || st["turn"].integer(0) > turns)
+				break;
+			if(d["player"].integer(0) != 0) {
+				if(live->bot_move(BotLevel::Easy).empty())
+					break;
+				continue;
+			}
+			++human;
+			const auto& opts = d["options"].items();
+			if(std::getenv("YGOE_HP_DEBUG")) {
+				std::printf("T%d %s: %s (%zu options%s)\n", static_cast<int>(st["turn"].integer(0)), d["type"].str().c_str(),
+				            d["prompt"].str().c_str(), opts.size(), d["pick"].is_object() ? ", pick" : "");
+				for(const auto& o : opts)
+					std::printf("   %s [%s]\n", o["label"].str().c_str(), o["kind"].str().c_str());
+			}
+			for(const auto& o : opts) {
+				const std::string k = o["kind"].str();
+				if(k == "summon" || k == "spsummon" || k == "mset" || k == "sset" || k == "activate" || k == "attack" || k == "reposition")
+					(o["place"].is_object() ? placed : unplaced)++;
+				zones += o["zone"].is_object() ? 1 : 0;
+				positions += o["pos"].type() == json::Value::Number ? 1 : 0;
+			}
+			if(d["pick"].is_object()) {
+				// pick cards in a random order until the selection is legal
+				const size_t n = d["pick"]["cards"].size();
+				std::vector<size_t> order(n);
+				for(size_t i = 0; i < n; ++i)
+					order[i] = i;
+				std::shuffle(order.begin(), order.end(), rng);
+				bool done = false;
+				for(int attempt = 0; attempt < 4 && !done; ++attempt) {
+					live->respond(LiveDuel::kPickClear);
+					for(size_t i : order) {
+						live->respond(LiveDuel::kPickToggle + i);
+						const json::Value s2 = json::Value::parse(live->state_json());
+						if(s2["decision"]["pick"]["ready"].boolean() && live->respond(LiveDuel::kPickConfirm)) {
+							done = true;
+							++picks;
+							break;
+						}
+					}
+					std::shuffle(order.begin(), order.end(), rng);
+				}
+				if(done)
+					continue;
+			}
+			// a random option, preferring actions over passing
+			std::vector<size_t> act;
+			for(size_t i = 0; i < opts.size(); ++i)
+				if(opts[i]["kind"].str() != "pass" && opts[i]["kind"].str() != "end")
+					act.push_back(i);
+			size_t pickix = act.empty() ? 0 : act[rng() % act.size()];
+			if(!live->respond(pickix) && !live->respond(0))
+				break;
+		}
+		std::printf("human decisions %d, picked card by card %d, card actions with a place %d without %d, zones %d, positions %d\n",
+		            human, picks, placed, unplaced, zones, positions);
+		return unplaced == 0 && human > 0 ? 0 : 1;
+	}
 	if(cmd == "simreplay") {
 		// A duel saved from the app's simulator: rebuilt in the rules core, its log printed (up to
 		// answer --at N), then where it stands.

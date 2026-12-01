@@ -96,6 +96,25 @@ struct Option {
 	std::vector<uint32_t> codes;
 	std::vector<uint8_t> locs;
 	std::vector<uint32_t> seqs;
+	std::vector<uint8_t> cons;
+};
+
+// The cards a Card, Tribute or Sum selection can pick from, as the rules core lists them (the
+// options are a capped list of whole selections; a person picks card by card, LiveDuel::respond).
+struct PickCard {
+	uint32_t code = 0;
+	uint8_t con = 0, loc = 0;
+	uint32_t seq = 0;
+	uint32_t param = 1;  // Tribute: how many Tributes the card counts as; Sum: its value(s)
+};
+struct PickChoices {
+	std::vector<PickCard> cards;
+	uint32_t min = 0, max = 0;
+	bool cancelable = false;
+	// Sum: the total to reach (exactly, or at least) with the cards that must be picked too
+	int32_t acc = 0;
+	bool at_least = false;
+	std::vector<uint32_t> must;
 };
 
 struct Decision {
@@ -104,6 +123,7 @@ struct Decision {
 	uint64_t hint = 0;           // last HINT_SELECTMSG for this player
 	bool minor = false;          // zone/position/sort style choice: resolved by policy, not branched
 	std::vector<Option> options;
+	std::shared_ptr<const PickChoices> pick;  // Card, Tribute, Sum: the cards to pick from
 };
 
 struct CardView {
@@ -201,6 +221,10 @@ public:
 		uint8_t con, loc;
 		uint32_t seq, pos;
 		uint32_t after;
+		// an attack instead (MSG_ATTACK): the attacker above, its target here (tloc 0: direct)
+		bool attack = false;
+		uint8_t tcon = 0, tloc = 0;
+		uint32_t tseq = 0;
 	};
 	std::vector<Activation> take_activations() { auto out = std::move(activations_); activations_.clear(); return out; }
 	// A card an effect targets (or, shown with Duel.HintSelection, picks without targeting), for
@@ -244,6 +268,10 @@ public:
 	// Offer every free zone as is, none merged by what shares its column (the replay follower:
 	// a replay names the exact zone).
 	void set_every_zone(bool on) { every_zone_ = on; }
+	// The same for one player's zones only (a person playing: they pick the exact zone).
+	void set_every_zone_for(int player) { every_zone_for_ = player; }
+	// Whether picking these cards (indices into decision().pick) is a whole legal selection.
+	bool pick_ready(const std::vector<uint32_t>& idx) const;
 	// The card of the last link on the chain (script id, 0 when empty).
 	uint32_t chain_last_code() const { return chain_depth_ ? chain_last_code_ : 0; }
 	// Where the card of the last link was activated from (LOCATION_*, 0 when empty).
@@ -319,6 +347,7 @@ private:
 	// Some card in the duel cares about columns: zones are a real choice (else the first free one).
 	bool zone_choices_ = false;
 	bool every_zone_ = false;
+	int every_zone_for_ = -1;
 	// per player: their deck has Pendulum monsters (keep the Pendulum Zones free) / cards that
 	// want the center Main Monster Zone (keep it free for them)
 	bool pendulum_deck_[2] = {false, false};

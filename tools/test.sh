@@ -190,6 +190,10 @@ PY2
 build/ygoe-cli sims "$OUT/sims.jsonl" --starts "$OUT/sims_starts.jsonl" --examples "$OUT/sims_hex.jsonl" --example-seconds 8 > "$OUT/sims.txt"
 grep -q '"kind":"start","src":"sim","turn":2,' "$OUT/sims_starts.jsonl"
 grep -q '"kind":"hex","game":"sim-t1"' "$OUT/sims_hex.jsonl"
+echo "== a person's duel: every card action says where its card is, selections picked card by card"
+timeout 900 build/ygoe-cli humanplay examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
+  --seed 8 --turns 6 > "$OUT/humanplay.txt"
+grep -q "picked card by card [1-9]" "$OUT/humanplay.txt"
 echo "== zones: Elfnote Regina goes to the center; a Pendulum deck keeps its Pendulum Zones free"
 # (examples/sim_elfnote_mirror.json: an app bot-vs-bot duel where both went wrong)
 build/ygoe-cli simreplay examples/sim_elfnote_mirror.json --at 27 --options | grep -A1 "next: P1 place, minor" | grep -q "Monster Zone, column 3"

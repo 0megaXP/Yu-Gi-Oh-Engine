@@ -426,6 +426,40 @@ bool Duel::run_lua(const std::string& code) {
 	return OCG_LoadScript(duel_, code.data(), static_cast<uint32_t>(code.size()), "ygoe_probe") != 0;
 }
 
+bool Duel::pick_ready(const std::vector<uint32_t>& idx) const {
+	const auto& pk = decision_.pick;
+	if(!pk)
+		return false;
+	for(size_t i = 0; i < idx.size(); ++i) {
+		if(idx[i] >= pk->cards.size())
+			return false;
+		for(size_t k = 0; k < i; ++k)
+			if(idx[k] == idx[i])
+				return false;
+	}
+	const uint32_t n = static_cast<uint32_t>(idx.size());
+	switch(decision_.type) {
+	case DecisionType::Card:
+		return n >= pk->min && n <= pk->max;
+	case DecisionType::Tribute: {
+		uint32_t t = 0;
+		for(auto i : idx)
+			t += pk->cards[i].param;
+		return n >= 1 && n <= pk->max && t >= pk->min;
+	}
+	case DecisionType::Sum: {
+		if(n < pk->min || n > pk->max)
+			return false;
+		std::vector<uint32_t> ps = pk->must;
+		for(auto i : idx)
+			ps.push_back(pk->cards[i].param);
+		return pk->at_least ? sum_check_atleast(ps, pk->acc) : sum_check_exact(ps, 0, pk->acc);
+	}
+	default:
+		return false;
+	}
+}
+
 bool Duel::respond(const std::vector<uint8_t>& response) {
 	if(!duel_ || ended_)
 		return false;
@@ -898,7 +932,12 @@ void Duel::log_message(uint8_t type, const uint8_t* begin, const uint8_t* end) {
 	case MSG_ATTACK: {
 		auto a = read_loc(m);
 		auto t = read_loc(m);
-		(void)t;
+		if(log_enabled_) {
+			Activation at{0, a.con, a.loc, a.seq, a.pos, static_cast<uint32_t>(moves_.size())};
+			at.attack = true;
+			at.tcon = t.con, at.tloc = t.loc, at.tseq = t.seq;
+			activations_.push_back(at);
+		}
 		push_log(a.con, who(a.con) + " attacks" + (t.loc ? "" : " directly"));
 		break;
 	}
@@ -1089,6 +1128,15 @@ void Duel::build_decision(uint8_t msg, const uint8_t* begin, const uint8_t* end)
 				params[i] = r.get<uint8_t>();
 			}
 		}
+		{
+			auto pk = std::make_shared<PickChoices>();
+			for(uint32_t i = 0; i < n; ++i)
+				pk->cards.push_back({codes[i], locs[i].con, locs[i].loc, locs[i].seq, params[i]});
+			pk->min = min;
+			pk->max = max;
+			pk->cancelable = cancelable != 0;
+			d.pick = std::move(pk);
+		}
 		std::vector<std::vector<uint32_t>> combos;
 		if(msg == MSG_SELECT_TRIBUTE) {
 			std::vector<std::vector<uint32_t>> all;
@@ -1130,6 +1178,7 @@ void Duel::build_decision(uint8_t msg, const uint8_t* begin, const uint8_t* end)
 				o.codes.push_back(codes[i]);
 				o.locs.push_back(locs[i].loc);
 				o.seqs.push_back(locs[i].seq);
+				o.cons.push_back(locs[i].con);
 			}
 			d.options.push_back(std::move(o));
 		}
@@ -1266,7 +1315,7 @@ void Duel::build_decision(uint8_t msg, const uint8_t* begin, const uint8_t* end)
 			// Where a card in the duel cares about columns, the zone is a real decision. Only zones
 			// that differ in what shares their column are offered (the first free zone first): one
 			// per mix of "a card of yours / of the opponent in this column / next to it".
-			if(count == 1 && zone_choices_ && !every_zone_ && d.options.size() > 1) {
+			if(count == 1 && zone_choices_ && !every_zone_ && d.player != every_zone_for_ && d.options.size() > 1) {
 				d.minor = false;
 				auto column = [](uint8_t pl, uint8_t loc, uint8_t seq) -> int {
 					// absolute column 0..4 seen from player 0 (Extra Monster Zones: 1 and 3)
@@ -1405,6 +1454,17 @@ void Duel::build_decision(uint8_t msg, const uint8_t* begin, const uint8_t* end)
 			locs[i] = read_loc(r);
 			params[i] = r.get<uint32_t>();
 		}
+		{
+			auto pk = std::make_shared<PickChoices>();
+			for(uint32_t i = 0; i < n; ++i)
+				pk->cards.push_back({codes[i], locs[i].con, locs[i].loc, locs[i].seq, params[i]});
+			pk->min = at_least ? 1 : std::max<uint32_t>(min, 1);
+			pk->max = at_least ? n : max;
+			pk->acc = acc;
+			pk->at_least = at_least != 0;
+			pk->must = must;
+			d.pick = std::move(pk);
+		}
 		std::vector<std::vector<uint32_t>> all;
 		subsets(n, at_least ? 1 : std::max<uint32_t>(min, 1), at_least ? n : max, 2000, all);
 		std::reverse(all.begin(), all.end());  // fewest cards first
@@ -1427,6 +1487,7 @@ void Duel::build_decision(uint8_t msg, const uint8_t* begin, const uint8_t* end)
 				o.codes.push_back(codes[i]);
 				o.locs.push_back(locs[i].loc);
 				o.seqs.push_back(locs[i].seq);
+				o.cons.push_back(locs[i].con);
 			}
 			d.options.push_back(std::move(o));
 			if(d.options.size() >= kMaxCombos)

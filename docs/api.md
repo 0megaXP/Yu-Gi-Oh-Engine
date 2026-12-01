@@ -193,6 +193,9 @@ duel.close()
   - on a **choke point** (a card where that deck is usually stopped), it interrupts even at a small cost;
   - when its hand traps plus Set interruptions are at least the **activations that deck usually has left this turn**, it stops the first play instead of saving them for later.
 - Each state carries the log lines since the previous one, `logPlayers` (who each line is about: 0, 1 or −1) and `moves`: every card that changed place, with `from`/`to` as player, location (ygopro `LOCATION_*` bits), slot and position, in order. The app uses them to colour the log and animate cards. `activations` lists each card or effect activated (`code`, `place`, and `after`: how many of `moves` happened before it).
+- `attacks` lists each attack declared (`from`: the attacker's place, `to`: its target's, null for a direct attack, `after` as for activations).
+- Each option of a decision says where things are, for a board the person plays on: `place` (`{p, l, s}`: the card the option is about), `cards` (the cards of a whole selection), `zone` (a zone choice's zone), `pos` (a battle position choice's `POS_*`) and `effect` (the effect's own text). Hand and pile cards carry `s` (their slot) and `up` (a face-up Pendulum in the Extra Deck).
+- The person's (`"human"`) Card, Tribute and Sum selections also carry `pick`: every card that can be picked (`code`, `name`, `place`, `param`), `min`/`max`, `sum`/`at_least` (a Sum's total), the cards `picked` so far and whether they are `ready` (a legal selection). The options are a capped list of whole selections; `respond` takes 1000000 + k to pick or unpick card k, 2000000 to answer with the cards picked, 2000001 to unpick them all.
 - On the desktop, `ygoe-cli duel a.ydk b.ydk --bot0 strong --bot1 easy` plays bots against each other and prints the log.
 
 ## JSON
