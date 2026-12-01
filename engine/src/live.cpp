@@ -683,7 +683,7 @@ int LiveDuel::choose(BotLevel level) {
 			   !eval_->role(d.player, o.code).hand_trap)
 				plan_uses_card = false;
 	if(level != BotLevel::Easy && plan_pos_ < plan_.size() && plan_[plan_pos_].player == d.player &&
-	   plan_player_ == d.player && !plan_uses_card && !unused_summon(d, plan_[plan_pos_].label, plan_, plan_pos_ + 1) &&
+	   plan_player_ == d.player && !plan_uses_card && summon_use(d, plan_[plan_pos_].label, plan_, plan_pos_ + 1) == kSummonFine &&
 	   !hand_trap_set(d, plan_[plan_pos_].label)) {
 		for(size_t i = 0; i < d.options.size(); ++i)
 			if(d.options[i].label == plan_[plan_pos_].label) {
@@ -723,7 +723,8 @@ int LiveDuel::choose(BotLevel level) {
 		// a hand trap stays in the hand: summoning it face-up (0 ATK) less likely than Setting it
 		for(size_t i = 0; i < w.size(); ++i) {
 			const Option& o = d.options[i];
-			if((o.kind == OptKind::Summon || o.kind == OptKind::MSet) && o.code && eval_->role(d.player, o.code).hand_trap)
+			if((o.kind == OptKind::Summon || o.kind == OptKind::MSet) && o.code && eval_->role(d.player, o.code).hand_trap &&
+			   !eval_->effect_locked(duel_->board(), d.player, o.code, LOCATION_HAND))
 				w[i] *= o.kind == OptKind::Summon ? 0.01 : 0.1;
 		}
 		std::discrete_distribution<size_t> pick(w.begin(), w.end());
@@ -1341,7 +1342,35 @@ int LiveDuel::choose(BotLevel level) {
 	// (unused_summon), or Set: it stays in the hand unless the line clearly wants the body there
 	// (a blocker, a tribute for a Level 5+ monster), and then it is Set, never Normal Summoned
 	// face-up with 0 ATK.
-	if(d.type == DecisionType::Idle && (unused_summon(d, want, plan_, plan_.empty() ? 0 : 1) || hand_trap_set(d, want))) {
+	const int use = d.type == DecisionType::Idle ? summon_use(d, want, plan_, plan_.empty() ? 0 : 1) : kSummonFine;
+	if(use == kSummonBeater) {
+		// A hand trap summoned to attack: only when the search rates it clearly above keeping it
+		// (the best move that leaves it in the hand).
+		auto score = [](const MoveStats& m) { return 0.4 * m.mean + 0.6 * m.best.front().reward; };
+		const int most = out.moves.front().visits;
+		double want_score = -1, best_score = -1;
+		std::string other;
+		for(const auto& m : out.moves) {
+			if(m.best.empty())
+				continue;
+			if(m.label == want) {
+				want_score = std::max(want_score, score(m));
+				continue;
+			}
+			if(m.visits < std::max(8, most / 6) || summon_use(d, m.label, m.best.front().steps, 1) != kSummonFine || hand_trap_set(d, m.label))
+				continue;
+			if(score(m) > best_score)
+				best_score = score(m), other = m.label;
+		}
+		if(!other.empty() && best_score >= want_score - 0.02) {
+			if(std::getenv("YGOE_BOT_DEBUG"))
+				std::fprintf(stderr, "   hand trap: %s instead of %s (attacking %.3f, in hand %.3f)\n", other.c_str(), want.c_str(), want_score, best_score);
+			want = other;
+			plan_.clear();
+			plan_pos_ = 0;
+		}
+	}
+	if(d.type == DecisionType::Idle && (use == kSummonUnused || hand_trap_set(d, want))) {
 		const int most = out.moves.front().visits;
 		auto score = [](const MoveStats& m) { return 0.4 * m.mean + 0.6 * m.best.front().reward; };
 		double want_score = -1, best_score = -1, set_score = -1;
@@ -1418,21 +1447,28 @@ int LiveDuel::choose(BotLevel level) {
 	return index;
 }
 
-bool LiveDuel::unused_summon(const Decision& d, const std::string& label, const std::vector<Step>& line, size_t from) const {
-	// A hand trap Normal Summoned: face-up on the field it is only worth it as material for a
-	// Synchro, Xyz or Link Summon later in the line (that material has to be face-up). Its own
-	// effect from the field (Ghost Ogre) doesn't count: from the hand it does the same, hidden; and a
-	// body (a blocker, a tribute) is better Set: 1800 DEF face-down, tributed just the same.
+int LiveDuel::summon_use(const Decision& d, const std::string& label, const std::vector<Step>& line, size_t from) const {
+	// A hand trap Normal Summoned (kSummonFine otherwise): face-up on the field it is worth it as
+	// material for a Synchro, Xyz or Link Summon later in the line (that material has to be face-up),
+	// or as a beater that attacks (Skull Meister's 1700: the search weighs the damage against keeping
+	// it). Its own effect from the field (Ghost Ogre) doesn't count: from the hand it does the same,
+	// hidden; and a body (a blocker, a tribute) is better Set: 1800 DEF face-down, tributed the same.
 	if(label.rfind("Normal Summon ", 0) != 0)
-		return false;
+		return kSummonFine;
 	uint32_t code = 0;
 	for(const auto& o : d.options)
 		if(o.label == label)
 			code = o.code;
 	if(!code || !eval_->role(d.player, code).hand_trap)
-		return false;
+		return kSummonFine;
+	// its effect locked (a Dominus from the hand on its Attribute, or on the hand): just a monster
+	if(eval_->effect_locked(duel_->board(), d.player, code, LOCATION_HAND))
+		return kSummonFine;
+	const CardInfo* info = db_.get(code);
+	const std::string attack = "Attack with " + db_.name(code);
 	const std::string mine = db_.name(code) + " (Monster Zone)";
 	std::string context;  // the player's last play: what a selection of its monsters is for
+	bool attacks = false;
 	for(size_t k = from; k < line.size(); ++k) {
 		const Step& s = line[k];
 		if(s.player != d.player)
@@ -1441,14 +1477,20 @@ bool LiveDuel::unused_summon(const Decision& d, const std::string& label, const 
 			context = s.label;
 			continue;
 		}
+		if(s.type == DecisionType::Battle && s.label.rfind(attack, 0) == 0 && info && info->atk > 0)
+			attacks = true;
 		if(s.label != mine)
 			continue;
 		const bool extra = context.rfind("Special Summon ", 0) == 0 && context.find("from Extra Deck") != std::string::npos;
 		if(extra || context.find("Synchro Summon") != std::string::npos || context.find("Xyz Summon") != std::string::npos ||
 		   context.find("Link Summon") != std::string::npos)
-			return false;  // material for an Extra Deck summon
+			return kSummonFine;  // material for an Extra Deck summon
 	}
-	return true;
+	return attacks ? kSummonBeater : kSummonUnused;
+}
+
+bool LiveDuel::unused_summon(const Decision& d, const std::string& label, const std::vector<Step>& line, size_t from) const {
+	return summon_use(d, label, line, from) == kSummonUnused;
 }
 
 bool LiveDuel::hand_trap_set(const Decision& d, const std::string& label) const {
@@ -1456,7 +1498,7 @@ bool LiveDuel::hand_trap_set(const Decision& d, const std::string& label) const 
 		return false;
 	for(const auto& o : d.options)
 		if(o.label == label && o.kind == OptKind::MSet && o.code)
-			return eval_->role(d.player, o.code).hand_trap;
+			return eval_->role(d.player, o.code).hand_trap && !eval_->effect_locked(duel_->board(), d.player, o.code, LOCATION_HAND);
 	return false;
 }
 

@@ -107,6 +107,7 @@ int usage() {
 	             "  ygoe-cli learn <deck.ydk> [opponent.ydk ...] --dir DIR [--minutes 10] [--iterations 200] [--turns 12]\n"
 	             "  ygoe-cli train-net <positions.jsonl> [...] --out value_net.json [--init net.json] [--epochs 60]\n"
 	             "  ygoe-cli simreplay <replay.json> [--at N]   (a duel saved from the app's simulator)\n"
+	             "  ygoe-cli boardreplay <end_boards.jsonl> --out replay.json [--line N]   (an end board to play turn 2 from)\n"
 	             "  ygoe-cli followall <inputs.jsonl> --out positions.jsonl --summary follows.jsonl [--shard i/n]\n"
 	             "                   (follows the app's uploaded games: one follow request per line)\n"
 	             "options: --data DIR  --scripts DIR\n");
@@ -750,6 +751,26 @@ int main(int argc, char** argv) {
 		}
 		std::ofstream(a.get("out", "value_net.json")) << r.net_json;
 		std::printf("%s\n%.1fs\n", r.report_json().c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+		return 0;
+	}
+	if(cmd == "boardreplay") {
+		// A real end board (end_boards.jsonl line, "kind":"board") as a replay with no answers
+		// yet: player 0 to play turn 2 against it (attacks allowed). For `simreplay --bot` tests.
+		if(a.pos.size() < 2 || !a.has("out"))
+			return usage();
+		auto boards = load_end_boards(a.pos[1]);
+		const size_t n = std::stoul(a.get("line", "0"));
+		if(n >= boards.size()) {
+			std::fprintf(stderr, "no board %zu (%zu read)\n", n, boards.size());
+			return 1;
+		}
+		LiveDuel live(db, scripts, boards[n], DUEL_MODE_MR5 | DUEL_ATTACK_FIRST_TURN);
+		if(!live.ok()) {
+			std::fprintf(stderr, "%s\n", live.error().c_str());
+			return 1;
+		}
+		std::ofstream o(a.get("out", ""));
+		o << "{\"setup\":" << live.setup_json() << ",\"responses\":[]}\n";
 		return 0;
 	}
 	if(cmd == "simreplay") {

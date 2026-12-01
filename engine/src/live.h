@@ -163,6 +163,10 @@ private:
 	// Updates known_ after a response (hand cards drawn are hidden, the rest was seen).
 	void track_knowledge();
 	// `label` Normal Summons a hand trap that no later step of `line` (from `from`) uses.
+	// What a hand trap's Normal Summon (`label`) is for in `line` (from `from`): material or locked
+	// or not a hand trap (fine), attacking (a beater), or nothing (unused).
+	enum { kSummonFine, kSummonBeater, kSummonUnused };
+	int summon_use(const Decision& d, const std::string& label, const std::vector<Step>& line, size_t from) const;
 	bool unused_summon(const Decision& d, const std::string& label, const std::vector<Step>& line, size_t from) const;
 	// "Set <hand trap>" (a monster Set face-down)
 	bool hand_trap_set(const Decision& d, const std::string& label) const;

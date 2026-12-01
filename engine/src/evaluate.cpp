@@ -95,6 +95,18 @@ uint32_t Evaluator::locked_attributes(uint64_t hint) const {
 	return mask;
 }
 
+bool Evaluator::effect_locked(const Board& b, uint8_t p, uint32_t code, uint32_t loc) const {
+	uint32_t locked = 0;
+	for(uint64_t h : b.hints[p & 1])
+		locked |= locked_attributes(h);
+	if(!locked)
+		return false;
+	const CardInfo* c = db_.get(code);
+	if(!c || !(c->type & TYPE_MONSTER))
+		return false;
+	return (c->attribute & locked & 0xffff) || (loc & (locked >> 16));
+}
+
 const CardRole& Evaluator::role(uint8_t owner, uint32_t code) const {
 	std::lock_guard<std::mutex> lock(mu_);
 	auto it = roles_[owner].find(code);
@@ -296,9 +308,13 @@ Evaluation Evaluator::evaluate(const Board& b, uint8_t me, uint8_t next, bool en
 			}
 			if(iv > 0 && role(p, cv.code).hand_trap) {
 				// A hand trap is worth most where it is: hidden in the hand, used when it counts.
-				// A second copy of the same one adds less.
+				// A second copy of the same one adds less. What it can stop needs the other player
+				// to have something to play: with one card left in their hand it is worth less, with
+				// none much less (then a hand trap with ATK, Skull Meister, may be worth more
+				// attacking: the search weighs the two).
 				int n = copies[cv.code]++;
-				iv = (iv + 0.15) * (n == 0 ? 1.0 : 0.55);
+				const size_t left = b.hand[1 - p].size();
+				iv = (iv + 0.15) * (n == 0 ? 1.0 : 0.55) * (left == 0 ? 0.4 : left == 1 ? 0.7 : 1.0);
 			}
 			v += std::max(iv, defending ? 0.3 : 0.55);
 		}
@@ -317,11 +333,12 @@ Evaluation Evaluator::evaluate(const Board& b, uint8_t me, uint8_t next, bool en
 			const bool live = (cv.pos & POS_FACEUP) && !(cv.status & kStatusDisabled);
 			double body = (cv.pos & POS_FACEUP) ? 0.35 + 0.35 * std::min(cv.atk, 4000) / 4000.0 : 0.3;
 			double iv = (cv.status & kStatusDisabled) ? 0 : interrupts_from(cv, LOCATION_MZONE, "field");
-			if(role(p, cv.code).hand_trap) {
-				// On the field a hand trap is seen and can be dealt with before it is used, and its
-				// body adds next to nothing: its ATK doesn't matter before the owner's next turn, and
-				// a card left there is one less in the hand. (At low LP the wall below still counts.)
-				body = 0.05;
+			if(role(p, cv.code).hand_trap && !locked_out(cv)) {
+				// On the field a hand trap is seen and can be dealt with before it is used: its effect
+				// counts half, and its body only for its ATK (a 0 ATK one, Ash, adds next to nothing;
+				// Skull Meister's 1700 is a beater). (At low LP the wall below still counts.) A locked
+				// one (a Dominus on its Attribute) is just a monster: the body above.
+				body = (cv.pos & POS_FACEUP) ? 0.05 + 0.45 * std::min(cv.atk, 4000) / 4000.0 : 0.05;
 				iv *= 0.5;
 			}
 			body += wall;

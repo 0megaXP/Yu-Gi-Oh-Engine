@@ -43,6 +43,10 @@ public:
 	// Replaces what a side is assumed to rely on (e.g. generic_profile() for deck-neutral scores).
 	void set_profile(uint8_t p, const DeckProfile& prof) { profile_[p] = prof; }
 	const CardRole& role(uint8_t owner, uint32_t code) const;
+	// The effects of `code` (a monster of player p) can't be activated from `loc`: a lasting lock on
+	// p (a Dominus from the hand: its Attribute, or the hand/GY/banishment). A hand trap locked like
+	// that is just a monster.
+	bool effect_locked(const Board& b, uint8_t p, uint32_t code, uint32_t loc) const;
 	// A grind deck (LiveDuel::set_guide): from turn 2 on, each card it has (hand and field) is worth `w` more.
 	void set_grind(uint8_t p, double w) { grind_[p & 1] = w; }
 

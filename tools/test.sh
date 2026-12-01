@@ -73,6 +73,14 @@ for f in ht_keep ht_body; do
 done
 timeout 400 build/ygoe-cli simreplay examples/sim_brick_toon_angelechy.json --at 80 --bot normal --iterations 300 > "$OUT/ht_material.txt" 2>/dev/null
 grep -q "^  > P1 idle: Normal Summon Ash Blossom" "$OUT/ht_material.txt"
+echo "== a hand trap with ATK attacks when that's worth more than holding it (Skull Meister, opponent's hand empty); Ash doesn't"
+build/ygoe-cli boardreplay examples/board_beater_hand_trap.jsonl --line 0 --out "$OUT/beater.json"
+build/ygoe-cli boardreplay examples/board_beater_hand_trap.jsonl --line 1 --out "$OUT/beater_ash.json"
+timeout 600 build/ygoe-cli simreplay "$OUT/beater.json" --bot normal --iterations 300 --moves 12 --turn-end 1 > "$OUT/beater.txt" 2>/dev/null
+grep -q "^\[P1\] takes 1700 LP" "$OUT/beater.txt"
+timeout 600 build/ygoe-cli simreplay "$OUT/beater_ash.json" --bot normal --iterations 300 --moves 6 > "$OUT/beater_ash.txt" 2>/dev/null
+grep -q "^  > P0 idle: " "$OUT/beater_ash.txt"
+if grep -q "^  > P0 idle: Normal Summon Ash" "$OUT/beater_ash.txt"; then echo "Ash Normal Summoned to attack for 0"; exit 1; fi
 echo "== self-play games cut at the turn limit are counted"
 printf '%s\n' '{"g":"a","z0":1,"fin":1,"arch":[98]}' '{"g":"b","z0":0.5,"fin":0,"arch":[98]}' > "$OUT/games.jsonl"
 python3 tools/ml/turn_cap.py "$OUT/games.jsonl" | grep -q "^turn limit: 1 of 2 games cut"
