@@ -194,10 +194,13 @@ a script error, so the check it was making counts as failed, and the core logs i
 combination and order of the monsters in the hand and on the field, mostly inside the core's C++
 functions it calls, and ran for hours; normal checks need a tiny fraction.
 
-The Learn workflow is started every hour; its gate job runs a real run only when none is running and
-the last one started at least 5 h 45 min ago (GitHub started fixed slots hours late and skipped the
-ones that came during a run: two runs a day instead of four). The hourly checks that don't run take
-a minute and show in the list as runs with every job skipped.
+Each Learn run starts the next one as it ends (the `next` job, `chained=true`): that run's gate job
+waits until 5 h 45 min after the previous start (at most 2 hours), then runs. GitHub's schedule
+alone wasn't enough: it started fixed slots hours late, skipped the ones that came during a run (two
+runs a day instead of four), and after the switch to an hourly cron didn't fire at all for 9 hours.
+The hourly cron stays as a backup: its gate runs a real run only when none is running and the last
+one started at least 5 h 45 min ago (after a cancelled run, which doesn't start the next one, or a
+run that died). The hourly checks that don't run take a minute and show as runs with every job skipped.
 
 Self-play starts a share of its games from real start positions (`--starts`, both decks known:
 rare in YGO Omega replays): 25% with 50 of them or more, less with fewer (one position was being

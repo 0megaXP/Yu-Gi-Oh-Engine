@@ -7,10 +7,13 @@ every run it reports; fixes are noted on the issue they fix.
 Status: **open** (not dealt with), **watch** (expected, or to check again on the next runs),
 **fixed** (with the commit), **by design** (how it is meant to work).
 
-**Fixed on 30 Nov (73bee32)**, for the runs from 1 Dec on: the stuck games (the rules core's script
+**Fixed on 30 Nov (411f51e)**, for the runs from 1 Dec on: the stuck games (the rules core's script
 budget counts time now: the stuck moves of 29-30 Nov end in 3-14 s), one start position replayed
 over and over (the share scales with how many there are), the schedule (an hourly gate instead of
 fixed slots), and the follow cache re-following every game after a kept value network.
+
+**Fixed on 1 Dec**: the schedule, again (the hourly cron never fired after 411f51e): each run now
+starts the next one as it ends, waiting until 5 h 45 min after its start; the hourly cron is a backup.
 
 ---
 

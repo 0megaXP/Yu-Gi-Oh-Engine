@@ -21,6 +21,12 @@ on:
       shards:
         description: "Self-play shards (parallel runners)"
         default: "8"
+      chained:
+        description: "Started by the previous run (the gate waits until 5 h 45 min after its start)"
+        default: "false"
+      after:
+        description: "The run that started this one (still finishing: not counted as running)"
+        default: "0"
 
 # (no concurrency group: the gate job keeps runs from overlapping; with the group, the hourly
 # checks would wait behind a running run and be cancelled)
@@ -38,7 +44,7 @@ env:
 jobs:
   gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 140
     outputs:
       go: ${{ steps.check.outputs.go }}
     steps:
@@ -51,9 +57,10 @@ jobs:
           busy=$(echo "$runs" | python3 -c "
           import json, sys
           me = ${{ github.run_id }}
+          parent = int('${{ github.event.inputs.after }}' or 0)
           n = 0
           for r in json.load(sys.stdin)['workflow_runs']:
-              if r['id'] != me and r['status'] in ('in_progress', 'queued', 'waiting', 'pending', 'requested'):
+              if r['id'] not in (me, parent) and r['status'] in ('in_progress', 'queued', 'waiting', 'pending', 'requested'):
                   n += 1
           print(n)")
           # the last real run's start (a run that lasted over 30 minutes; the gate checks take one)
@@ -64,7 +71,8 @@ jobs:
           now = datetime.datetime.now(datetime.timezone.utc)
           best = None
           for r in json.load(sys.stdin)['workflow_runs']:
-              if r['id'] == me or r['status'] != 'completed' or not r.get('run_started_at'):
+              # (the run that started this one counts too, though it is still finishing)
+              if r['id'] == me or not r.get('run_started_at'):
                   continue
               if (t(r['updated_at']) - t(r['run_started_at'])).total_seconds() < 1800:
                   continue
@@ -72,6 +80,13 @@ jobs:
               best = s if best is None or s > best else best
           print(int((now - best).total_seconds() / 60) if best else 100000)")
           echo "other runs going: $busy; the last real run started $since minutes ago"
+          # started by the previous run as it ended: wait until 5 h 45 min after its start
+          # (at most 2 hours), so the runs keep coming even when GitHub's schedule doesn't fire
+          if [ "${{ github.event.inputs.chained }}" = true ] && [ "$busy" = 0 ] && [ "$since" -lt 345 ]; then
+            wait=$(( 345 - since )); [ "$wait" -gt 120 ] && wait=120
+            echo "waiting $wait minutes"
+            sleep $(( wait * 60 ))
+          fi
           go=false
           if [ "$busy" = 0 ]; then
             if [ "${{ github.event_name }}" = workflow_dispatch ] || [ "$since" -ge 345 ]; then go=true; fi
@@ -739,3 +754,18 @@ jobs:
             arena/
             pending/state.json
           retention-days: 14
+
+  # The next run: started as this one ends (its gate waits until 5 h 45 min after this one's start),
+  # so runs keep coming about every 6 hours without GitHub's schedule, which fired hours late,
+  # skipped slots and once didn't fire at all; the hourly schedule stays as a backup. Not after a
+  # cancelled run (cancelling stops the chain; the hourly gate or a manual start picks it up).
+  next:
+    needs: [gate, keep]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run ml.yml -R ${{ github.repository }} --ref main -f chained=true -f after=${{ github.run_id }}
