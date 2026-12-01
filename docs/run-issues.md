@@ -14,6 +14,37 @@ fixed slots), and the follow cache re-following every game after a kept value ne
 
 ---
 
+## night-46539215782 — 1 Dec, 00:44–05:41 (Rome), started by hand
+
+Built 411f51e (the fixes of the open run issues). Success; kept c54c12e (non-engine values, the
+format's decks, end boards, deck library); publish ran.
+
+- **open — the schedule, again**, as on 30 Nov, though marked fixed in 411f51e: this run started
+  14 h 58 min after the previous one (by hand); the 13:29 and 19:29 slots of 30 Nov never ran, and
+  since the hourly gate was pushed (00:01) not one hourly check has started (01:17–06:17 Rome: 0
+  Learn runs from the schedule). If the hourly cron doesn't fire, the next run (due from 06:29)
+  won't start on its own.
+- **fixed (411f51e) — stuck games**: 0 `ci-stuck-*` in self-play and arena (6 on 30 Nov, 9 on 29 Nov).
+  The time-based script budget works; arena 77 min (85 on 30 Nov).
+- **fixed (411f51e) — one start position replayed over and over**: 44 of 44,220 positions (0.1%)
+  from the one real start position (4,150 of 43,196, 10%, on 30 Nov).
+- **watch — follow re-followed every game** (65 min, 0 of 5,661 from the cache): expected once,
+  because 411f51e changed the cache key and the rules core patch. It ran beside self-play, so it
+  didn't make the run longer; the next run should take them all from the cache.
+- **watch — going second rarely wins**, as on 30 Nov: Toon (now toon_bittencourt) 0 of 59 going-second
+  pieces in a line that won, Unchained (now unchained_dupre) 1 of 42, Tri-Brigade Toon 5 of 57,
+  Ryzeal Toon (new in the format) 10 of 56; Radiant Typhoon better, 16 of 46 (3 of 54).
+- **watch — no new games from the app** since 29 Nov, as on 30 Nov: still 5,661, no new `local-pos-*`.
+- **noted — format decks changed**: Unchained d-angelo → dupre, Toon diaz → bittencourt, Ryzeal Toon
+  in, Ars Magna Power Patron Light and Darkness Ritual out. The app's copy of the pool 7,987 pieces
+  (8,217).
+- **by design — arena**: everything pending. Value network at half strength 0.540 ± 0.028 (2 runs,
+  80 pairs; 0.585 tonight), move policy 0.526 ± 0.029 (3 runs), value network 0.495 ± 0.024 (2 runs),
+  non-engine timing 0.479 ± 0.028 (2 runs).
+- **noted — the issues log's header names the fixes' commit 73bee32**, which doesn't exist: the
+  fixes are in 411f51e.
+- **harmless — 65 Node DEP0005 `Buffer()` warnings**.
+
 ## night-46384500258 — 30 Nov, 09:45–14:52 (Rome), scheduled (the 07:29 slot)
 
 Built 309719f. Success; kept 5a89548 (non-engine values, the format's decks, deck library).
