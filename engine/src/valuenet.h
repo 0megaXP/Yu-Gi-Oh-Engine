@@ -13,6 +13,7 @@
 // near zero for cards with few games, so the hand-written evaluator decides for those), times
 // `scale`, is the correction to raw.
 #pragma once
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
