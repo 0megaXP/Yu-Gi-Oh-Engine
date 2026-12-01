@@ -164,7 +164,8 @@ bool parse_net_sample(const std::string& line, NetSample& out) {
 	out.game = v["game"].str();
 	out.me = static_cast<int>(v["me"].integer(0));
 	out.i = static_cast<int>(v["i"].integer(0));
-	out.w = v["src"].str() == "replay" ? 3.0 : 1.0;
+	// as train.py: real games count 3, positions of games cut at the turn limit half
+	out.w = (v["src"].str() == "replay" ? 3.0 : 1.0) * (v["fin"].integer(1) == 0 ? 0.5 : 1.0);
 	return !out.f.empty();
 }
 

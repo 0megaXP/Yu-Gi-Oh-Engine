@@ -12,6 +12,7 @@
 #include "live.h"
 #include "policy.h"
 #include "search.h"
+#include "ocgapi_constants.h"
 
 namespace ygoe {
 
@@ -60,7 +61,7 @@ std::vector<std::string> human_examples(const CardDB& db, ScriptCache& scripts, 
 	for(const auto& step : steps) {
 		if(!step.top && !live.duel().ended()) {
 			const Decision d = live.duel().decision();
-			if(judged(d.type) && !d.minor && d.options.size() >= 2) {
+			if(judged(d.type) && !d.minor && d.options.size() >= 2 && (cfg.players & (1 << d.player))) {
 				++st.decisions;
 				size_t chosen = d.options.size();
 				for(size_t k = 0; k < d.options.size() && chosen == d.options.size(); ++k)
@@ -116,6 +117,93 @@ std::vector<std::string> human_examples(const CardDB& db, ScriptCache& scripts, 
 			break;
 	}
 	return done();
+}
+
+std::vector<std::string> replay_starts(const CardDB& db, ScriptCache& scripts, const json::Value& v, int max_starts, std::string* error) {
+	std::vector<std::string> out;
+	std::string err;
+	DuelSetup setup;
+	std::vector<ReplayStep> steps;
+	if(!v.is_object() || !setup_from_json(v["setup"], setup, &err) || !replay_steps_from_json(v["responses"], steps, &err)) {
+		if(error)
+			*error = err.empty() ? "not a replay" : err;
+		return out;
+	}
+	LiveDuel live(db, scripts, setup, steps, 0);
+	if(!live.ok()) {
+		if(error)
+			*error = live.error();
+		return out;
+	}
+	// the whole decks (script ids, as the evaluator reads them): what was left in the Deck at the
+	// start and the opening hands
+	std::vector<uint32_t> main[2], extra[2];
+	for(int p = 0; p < 2; ++p) {
+		for(auto c : setup.players[p].main)
+			main[p].push_back(db.script_id(c));
+		for(auto c : setup.players[p].hand)
+			main[p].push_back(db.script_id(c));
+		for(auto c : setup.players[p].extra)
+			extra[p].push_back(db.script_id(c));
+	}
+	auto list = [](std::ostringstream& o, const std::vector<uint32_t>& l) {
+		o << "[";
+		for(size_t i = 0; i < l.size(); ++i)
+			o << (i ? "," : "") << l[i];
+		o << "]";
+	};
+	uint32_t last_turn = 0;
+	for(const auto& step : steps) {
+		if(static_cast<int>(out.size()) >= max_starts || live.duel().ended())
+			break;
+		if(!step.top) {
+			const Decision& d = live.duel().decision();
+			const Board b = live.duel().board();
+			if(d.type == DecisionType::Idle && d.player == b.turn_player && b.phase == PHASE_MAIN1 && b.turn >= 2 && b.turn != last_turn &&
+			   !main[0].empty() && !main[1].empty()) {
+				last_turn = b.turn;
+				const uint8_t order[2] = {b.turn_player, static_cast<uint8_t>(1 - b.turn_player)};
+				std::ostringstream o;
+				o.imbue(std::locale::classic());
+				o << "{\"kind\":\"start\",\"src\":\"sim\",\"turn\":" << b.turn << ",\"lp\":[" << b.lp[order[0]] << "," << b.lp[order[1]]
+				  << "],\"decks\":[";
+				for(int k = 0; k < 2; ++k) {
+					o << (k ? "," : "") << "{\"main\":";
+					list(o, main[order[k]]);
+					o << ",\"extra\":";
+					list(o, extra[order[k]]);
+					o << "}";
+				}
+				o << "],\"hand\":[";
+				for(int k = 0; k < 2; ++k) {
+					std::vector<uint32_t> h;
+					for(const auto& c : b.hand[order[k]])
+						if(c.code)
+							h.push_back(c.code);
+					o << (k ? "," : "");
+					list(o, h);
+				}
+				o << "],\"hand_size\":[" << b.hand[order[0]].size() << "," << b.hand[order[1]].size() << "],\"placed\":[";
+				for(int k = 0; k < 2; ++k) {
+					o << (k ? "," : "") << "[";
+					bool f = true;
+					for(const auto* zone : {&b.mzone[order[k]], &b.szone[order[k]], &b.grave[order[k]], &b.banished[order[k]]})
+						for(const auto& c : *zone) {
+							if(!c.code || (c.type & TYPE_TOKEN))
+								continue;
+							o << (f ? "" : ",") << "{\"c\":" << c.code << ",\"l\":" << int(c.loc) << ",\"s\":" << c.seq << ",\"p\":" << c.pos << "}";
+							f = false;
+						}
+					o << "]";
+				}
+				o << "]}";
+				out.push_back(o.str());
+			}
+		}
+		if(!live.apply_step(step))
+			break;
+	}
+	return out;
 }
 
 }  // namespace ygoe

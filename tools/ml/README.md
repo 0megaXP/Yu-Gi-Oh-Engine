@@ -208,7 +208,29 @@ ends, and the app uploads what was written every 15 minutes and when a session e
 - **Deeper combo lines** (`"deepen"`): opening hands searched deeply (3000 iterations), 10 at a
   time, each batch's pieces in the shape of `library --new-out`; uploaded as
   `local-newpieces-*.json`, which the pool job merges into `combo-pool.json` and then removes.
+- **Testing new bots** (`"arena"`): the parts the arena couldn't decide on yet (the keep job
+  posts them as `arena-candidates.json`: each part's model and its hash, made by
+  `tools/ml/local_arena.py candidates`) play the format's games against the current bots, each deal
+  twice with the seats swapped, at the nightly arena's iterations and turns. Each pair's score is
+  uploaded in `local-arena-*.jsonl.gz`; the keep job counts the pairs whose hash is the model it
+  tests (`local_arena.py collect`, as `arena-<part>-9000.json` next to the runners' results) and
+  deletes the files it read.
 - **One deck's own learning**: below.
+
+Several games run side by side (`train_workers()`: half the cores but one, at most 6, each game
+searching with its share of them; `YGOE_TRAIN_WORKERS` sets it).
+
+Duels a person plays against the bot in the simulator (when they share their training data) are
+turned into training on their computer (`"task":"sims"`, `engine/src/human.h`): start positions
+at each turn's Main Phase 1 (`replay_starts`, the format of the followed games' starts) and the
+person's moves judged by the engine like the YGO Omega games' (`human_examples`, the bot's moves
+left out). Uploaded as `local-sims-*.jsonl.gz`: the build job adds the starts to `app/starts.jsonl`,
+the train job the moves to the policy's real players' moves (`ygoe-cli sims` does the same from a
+file of duels).
+
+Each run's keep job adds what it did with the computers' work to `night-reports.json`
+(`tools/ml/night_report.py`: the uploads it used, by name, how much they held, each undecided
+part's decision with the pairs the computers played); the app's training screen shows it.
 
 A watchdog thread follows each training game: the Stop button, the game's time limit (10
 minutes) and a move running past 60 seconds cancel the bot's thinking (the search, the turn

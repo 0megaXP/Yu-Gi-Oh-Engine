@@ -5,6 +5,9 @@
 #include "valuenet.h"
 #include "learn.h"
 #include "review.h"
+#include "human.h"
+#include "selfplay.h"
+#include "workers.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -277,8 +280,38 @@ std::string Engine::analyze(const std::string& request) {
 	Value req = Value::parse(request, &err);
 	if(!req.is_object())
 		return error_json(err.empty() ? "request must be a JSON object" : err);
-	if(req["task"].str() == "learn" || req["task"].str() == "contribute" || req["task"].str() == "deepen")
+	if(req["task"].str() == "learn" || req["task"].str() == "contribute" || req["task"].str() == "deepen" || req["task"].str() == "arena")
 		return learn(req);
+	if(req["task"].str() == "sims") {
+		// A duel a person played against the bot in the simulator, for the nightly training (when
+		// they share their training data): its start positions for self-play, and the person's
+		// moves judged by the engine as move-policy examples (human.h). JSON lines, in "jsonl".
+		const Value& r = req["replay"];
+		const int human = static_cast<int>(req["human"].integer(-1));
+		const std::string game = req["game"].str();
+		std::vector<std::string> starts, examples;
+		std::string serr;
+		HumanExampleStats hs;
+		auto job = [&](unsigned) {
+			starts = replay_starts(db_, *scripts_, r, 6, &serr);
+			if(serr.empty() && (human == 0 || human == 1)) {
+				HumanExampleConfig hc;
+				hc.players = 1 << human;
+				hc.threads = std::max(1, training_threads());
+				examples = human_examples(db_, *scripts_, r, "sim-" + game, hc, &hs);
+			}
+		};
+		run_workers(1, job);
+		if(!serr.empty())
+			return error_json(serr);
+		std::string jsonl;
+		for(const auto& l : starts)
+			jsonl += l + "\n";
+		for(const auto& l : examples)
+			jsonl += l + "\n";
+		return "{\"starts\":" + std::to_string(starts.size()) + ",\"examples\":" + std::to_string(examples.size()) +
+		       ",\"judged\":" + std::to_string(hs.decisions) + ",\"jsonl\":" + json::quote(jsonl) + "}";
+	}
 	if(req["task"].str() == "review") {
 		// a replay reviewed decision by decision (review.h)
 		ReviewConfig rc;
@@ -397,6 +430,35 @@ std::string Engine::learn(const Value& req) {
 	};
 	auto progress = [this](const std::string& phase, int done, int total) { set_progress(phase, done, total); };
 	const std::string task = req["task"].str();
+	if(task == "arena") {
+		// the nightly run's undecided candidates against the current bots (learn.h)
+		ArenaConfig c;
+		if(!decks_of(req["decks"], c.decks))
+			return error_json(err);
+		c.dir = req["dir"].str();
+		if(c.dir.empty())
+			return error_json("arena: no folder");
+		for(const auto& p : req["parts"].items()) {
+			ArenaPart ap;
+			ap.part = p["part"].str();
+			ap.hash = p["hash"].str();
+			ap.model = p["model"].str();  // (the model file's text)
+			c.parts.push_back(std::move(ap));
+		}
+		c.minutes = req["minutes"].num(60);
+		c.iterations = static_cast<int>(req["iterations"].integer(200));
+		c.turns = static_cast<int>(req["turns"].integer(12));
+		c.seed = static_cast<uint64_t>(req["seed"].integer(1));
+		c.base_policy = file_text(data_dir_ + "/policy.json");
+		if(req["pool"].is_array())
+			c.pool = parse_library(db_, req["pool"]);
+		c.cancel = &cancel_;
+		c.progress = progress;
+		set_progress("Starting", 0, 1);
+		std::string out = arena_candidates(db_, *scripts_, c);
+		set_progress("idle", 0, 0);
+		return out;
+	}
 	if(task == "contribute" || task == "deepen") {
 		std::vector<LearnOpponent> decks;
 		if(!decks_of(req["decks"], decks))

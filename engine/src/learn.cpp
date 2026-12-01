@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <mutex>
+#include <thread>
 #include <cstdio>
 #include <ctime>
 #include <deque>
@@ -14,6 +15,7 @@
 
 #include "carddb.h"
 #include "duel.h"
+#include "eval_params.h"
 #include "evaluate.h"
 #include "json.h"
 #include "live.h"
@@ -25,6 +27,7 @@
 #include "search.h"
 #include "selfplay.h"
 #include "valuenet.h"
+#include "workers.h"
 
 namespace ygoe {
 
@@ -234,6 +237,7 @@ public:
 		Game g = play_game(db_, scripts_, d0, d1, seed, pc, b0, b1, record, hook, &current);
 		if(g.stopped)
 			return g;  // cut short by Stop: its result would teach the wrong thing
+		std::lock_guard<std::mutex> lk(mu_);  // (several games may end at once)
 		{
 			std::ofstream out(pos_path_, std::ios::app | std::ios::binary);
 			out.imbue(std::locale::classic());
@@ -262,6 +266,7 @@ public:
 	int positions = 0, examples = 0;  // written by this recorder
 
 private:
+	std::mutex mu_;
 	const CardDB& db_;
 	ScriptCache& scripts_;
 	Policy features_;
@@ -291,6 +296,21 @@ void note_slow_game(const fs::path& dir, const std::string& gid, const Game& g, 
 	o << "}";
 	std::lock_guard<std::mutex> lk(slow_mu);
 	append_keep(dir / "slow_games.jsonl", {o.str()}, 20);
+}
+
+// Training plays several games at once, each searching with a share of the cores: the bots'
+// searches are short (200-800 iterations) and gain little from many threads, so more games side by
+// side make more games per hour. One core stays free (training_threads()). YGOE_TRAIN_WORKERS sets
+// the number of games (tests, measuring).
+unsigned train_workers() {
+	if(const char* e = std::getenv("YGOE_TRAIN_WORKERS"))
+		return static_cast<unsigned>(std::clamp(std::atoi(e), 1, 16));
+	const int usable = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 1, 1, 16);
+	return static_cast<unsigned>(std::clamp(usable / 2, 1, 6));
+}
+int threads_per_game(unsigned workers) {
+	const int usable = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 1, 1, 16);
+	return std::max(1, usable / static_cast<int>(workers));
 }
 
 // A move longer than this is cancelled in training (the bot plays what it has by then).
@@ -379,19 +399,21 @@ std::string learn_deck(const CardDB& db, ScriptCache& scripts, const LearnConfig
 	pc.explore_moves = 2;
 	pc.stop = cfg.cancel;
 	pc.max_seconds = game_seconds();
-	pc.threads = training_threads();
+	const unsigned workers = train_workers();
+	pc.threads = threads_per_game(workers);
 	// the time shown keeps moving during a long game (the last report again, every 5 seconds)
 	std::string last_phase = "Starting";
 	phase_now = &last_phase;
 	auto last_tick = Clock::now();
 	pc.move_limit = move_limit();
 	pc.tick = [&](double move_s, bool stuck) {
-		if(std::chrono::duration<double>(Clock::now() - last_tick).count() < 1)
-			return;
-		last_tick = Clock::now();
 		std::string phase;
 		{
+			// (every game's watchdog calls this: one report a second for them all)
 			std::lock_guard<std::mutex> lk(phase_mu);
+			if(std::chrono::duration<double>(Clock::now() - last_tick).count() < 1)
+				return;
+			last_tick = Clock::now();
 			phase = last_phase;
 		}
 		if(stuck)
@@ -428,27 +450,41 @@ std::string learn_deck(const CardDB& db, ScriptCache& scripts, const LearnConfig
 		// 1. self-play matches, each game on disk as soon as it ends
 		Recorder rec(db, scripts, pos_path, ex_path);
 		int games = 0, wins = 0, finished = 0;
-		while(!stopped() && elapsed() < play_until) {
-			const size_t opp = 1 + rng() % cfg.opponents.size();
-			const std::string match = std::to_string(std::time(nullptr)) + "-" + std::to_string(rng() % 100000);
-			play_match(db, siding, decks, 0, opp, rng, [&](const Deck& dd, const Deck& od, bool deck_first, int game, double& zd) {
-				if(stopped())
-					return false;
-				const std::string gid = match + "-g" + std::to_string(game);
-				Game g = deck_first ? rec.play(dd, od, deck_bot, opp_bot, rng(), pc, gid, 1)
-				                    : rec.play(od, dd, opp_bot, deck_bot, rng(), pc, gid, 2);
-				if(g.stopped)
-					return false;
-				note_slow_game(dir, gid, g);
-				++games;
-				finished += g.finished ? 1 : 0;
-				zd = deck_first ? g.z0 : 1.0 - g.z0;
-				wins += zd > 0.5 ? 1 : 0;
-				report("Round " + std::to_string(round_no) + ": playing (" + std::to_string(games) + " games, deck won " +
-				       std::to_string(wins) + ")");
-				return !stopped() && elapsed() < play_until;
-			});
-		}
+		std::mutex count_mu;
+		const uint64_t round_seed = rng();
+		// matches side by side (train_workers), each worker with its own dice and sided decks
+		auto play_worker = [&](unsigned w) {
+			std::mt19937_64 wr(round_seed + 7919ull * (w + 1));
+			Siding sid(db);
+			while(!stopped() && elapsed() < play_until) {
+				const size_t opp = 1 + wr() % cfg.opponents.size();
+				const std::string match = std::to_string(std::time(nullptr)) + "-" + std::to_string(w) + "-" + std::to_string(wr() % 100000);
+				play_match(db, sid, decks, 0, opp, wr, [&](const Deck& dd, const Deck& od, bool deck_first, int game, double& zd) {
+					if(stopped())
+						return false;
+					const std::string gid = match + "-g" + std::to_string(game);
+					const uint64_t seed = wr();
+					Game g = deck_first ? rec.play(dd, od, deck_bot, opp_bot, seed, pc, gid, 1)
+					                    : rec.play(od, dd, opp_bot, deck_bot, seed, pc, gid, 2);
+					if(g.stopped)
+						return false;
+					note_slow_game(dir, gid, g);
+					zd = deck_first ? g.z0 : 1.0 - g.z0;
+					std::string line;
+					{
+						std::lock_guard<std::mutex> lk(count_mu);
+						++games;
+						finished += g.finished ? 1 : 0;
+						wins += zd > 0.5 ? 1 : 0;
+						line = "Round " + std::to_string(round_no) + ": playing (" + std::to_string(games) + " games, deck won " +
+						       std::to_string(wins) + (workers > 1 ? ", " + std::to_string(workers) + " at a time)" : ")");
+					}
+					report(line);
+					return !stopped() && elapsed() < play_until;
+				});
+			}
+		};
+		run_workers(workers, play_worker);
 		session_games += games;
 		total_games += games;
 		append_keep(pos_path, {}, 200000);  // the latest positions only
@@ -503,28 +539,47 @@ std::string learn_deck(const CardDB& db, ScriptCache& scripts, const LearnConfig
 			double sum = 0;
 			PlayConfig apc = pc;
 			apc.explore = 0;
-			// at least 2 pairs, however long it takes; then until the round's time is up
-			while(!stopped() && (pairs < 2 || elapsed() < round_until)) {
-				const size_t opp = 1 + rng() % cfg.opponents.size();
-				const bool deck_first = pairs % 2 == 0;
-				const uint64_t seed = rng();
-				auto z = [&](const Bot& b) {
-					Game g = deck_first ? play_game(db, scripts, decks[0], decks[opp], seed, apc, b, opp_bot, {})
-					                    : play_game(db, scripts, decks[opp], decks[0], seed, apc, opp_bot, b, {});
-					return std::make_pair(deck_first ? g.z0 : 1.0 - g.z0, g.stopped);
-				};
-				auto zn = z(nb);
-				if(zn.second)
-					break;
-				auto zo = z(deck_bot);
-				if(zo.second)
-					break;
-				sum += (zn.first - zo.first + 1) / 2;
-				++pairs;
-				score = sum / pairs;
-				report("Round " + std::to_string(round_no) + ": testing what it learned (" + std::to_string(pairs) +
-				       " deals, score " + num(score).substr(0, 4) + ")");
-			}
+			std::mutex arena_mu;
+			int started = 0;
+			const uint64_t arena_seed = rng();
+			// deals side by side; at least 2, however long they take, then until the round's time is up
+			auto arena_worker = [&](unsigned) {
+				for(;;) {
+					int k;
+					{
+						std::lock_guard<std::mutex> lk(arena_mu);
+						if(stopped() || (started >= 2 && elapsed() >= round_until))
+							return;
+						k = started++;
+					}
+					std::mt19937_64 kr(arena_seed + 104729ull * (k + 1));
+					const size_t opp = 1 + kr() % cfg.opponents.size();
+					const bool deck_first = k % 2 == 0;
+					const uint64_t seed = kr();
+					auto z = [&](const Bot& b) {
+						Game g = deck_first ? play_game(db, scripts, decks[0], decks[opp], seed, apc, b, opp_bot, {})
+						                    : play_game(db, scripts, decks[opp], decks[0], seed, apc, opp_bot, b, {});
+						return std::make_pair(deck_first ? g.z0 : 1.0 - g.z0, g.stopped);
+					};
+					auto zn = z(nb);
+					if(zn.second)
+						return;
+					auto zo = z(deck_bot);
+					if(zo.second)
+						return;
+					std::string line;
+					{
+						std::lock_guard<std::mutex> lk(arena_mu);
+						sum += (zn.first - zo.first + 1) / 2;
+						++pairs;
+						score = sum / pairs;
+						line = "Round " + std::to_string(round_no) + ": testing what it learned (" + std::to_string(pairs) +
+						       " deals, score " + num(score).substr(0, 4) + ")";
+					}
+					report(line);
+				}
+			};
+			run_workers(workers, arena_worker);
 			kept = pairs >= 2 && score >= 0.5;
 			if(kept) {
 				if(net_passed) {
@@ -605,18 +660,20 @@ std::string contribute_selfplay(const CardDB& db, ScriptCache& scripts, const Co
 	pc.explore_moves = 2;
 	pc.stop = cfg.cancel;
 	pc.max_seconds = game_seconds();
-	pc.threads = training_threads();
+	const unsigned workers = train_workers();
+	pc.threads = threads_per_game(workers);
 	std::string last_phase = "Playing the format's games";
 	std::mutex phase_mu;  // (pc.tick reads it from the game's watchdog thread)
 	auto last_tick = Clock::now();
 	pc.move_limit = move_limit();
 	pc.tick = [&](double move_s, bool stuck) {
-		if(std::chrono::duration<double>(Clock::now() - last_tick).count() < 1)
-			return;
-		last_tick = Clock::now();
 		std::string phase;
 		{
+			// (every game's watchdog calls this: one report a second for them all)
 			std::lock_guard<std::mutex> lk(phase_mu);
+			if(std::chrono::duration<double>(Clock::now() - last_tick).count() < 1)
+				return;
+			last_tick = Clock::now();
 			phase = last_phase;
 		}
 		if(stuck)
@@ -638,32 +695,47 @@ std::string contribute_selfplay(const CardDB& db, ScriptCache& scripts, const Co
 	const fs::path status = dir / "status.json";
 	long total = counter(status, "games");
 	int games = 0;
-	while(!stopped() && elapsed() < session) {
-		// the nightly run's pairings: two of the format's decks at random (a mirror now and then)
-		const size_t a = rng() % decks.size(), b = rng() % decks.size();
-		const std::string match = "pc-" + std::to_string(std::time(nullptr)) + "-" + std::to_string(rng() % 100000);
-		play_match(db, siding, decks, a, b, rng, [&](const Deck& da, const Deck& dbk, bool a_first, int game, double& za) {
-			if(stopped())
-				return false;
-			const Bot ba{db.value_net(), policy, guides[a], db.nonengine_timing()}, bb{db.value_net(), policy, guides[b], db.nonengine_timing()};
-			const std::string gid = match + "-g" + std::to_string(game);
-			Game g = a_first ? rec.play(da, dbk, ba, bb, rng(), pc, gid, 3) : rec.play(dbk, da, bb, ba, rng(), pc, gid, 3);
-			if(g.stopped)
-				return false;
-			note_slow_game(dir, gid, g);
-			++games;
-			++total;
-			write_text(status, "{\"games\":" + std::to_string(total) + ",\"updated\":" + std::to_string(std::time(nullptr)) + "}");
-			za = a_first ? g.z0 : 1.0 - g.z0;
-			{
-				std::lock_guard<std::mutex> lk(phase_mu);
-				last_phase = "Playing the format's games (" + std::to_string(games) + " this session, " + std::to_string(total) + " in all)";
-			}
-			if(cfg.progress)
-				cfg.progress(last_phase, static_cast<int>(std::min(elapsed(), session)), static_cast<int>(session));
-			return !stopped() && elapsed() < session;
-		});
-	}
+	std::mutex count_mu;
+	const uint64_t base_seed = rng();
+	// matches side by side (train_workers), each worker with its own dice and sided decks
+	auto worker = [&](unsigned w) {
+		std::mt19937_64 wr(base_seed + 7919ull * (w + 1));
+		Siding sid(db);
+		while(!stopped() && elapsed() < session) {
+			// the nightly run's pairings: two of the format's decks at random (a mirror now and then)
+			const size_t a = wr() % decks.size(), b = wr() % decks.size();
+			const std::string match = "pc-" + std::to_string(std::time(nullptr)) + "-" + std::to_string(w) + "-" + std::to_string(wr() % 100000);
+			play_match(db, sid, decks, a, b, wr, [&](const Deck& da, const Deck& dbk, bool a_first, int game, double& za) {
+				if(stopped())
+					return false;
+				const Bot ba{db.value_net(), policy, guides[a], db.nonengine_timing()}, bb{db.value_net(), policy, guides[b], db.nonengine_timing()};
+				const std::string gid = match + "-g" + std::to_string(game);
+				const uint64_t seed = wr();
+				Game g = a_first ? rec.play(da, dbk, ba, bb, seed, pc, gid, 3) : rec.play(dbk, da, bb, ba, seed, pc, gid, 3);
+				if(g.stopped)
+					return false;
+				note_slow_game(dir, gid, g);
+				za = a_first ? g.z0 : 1.0 - g.z0;
+				std::string line;
+				{
+					std::lock_guard<std::mutex> lk(count_mu);
+					++games;
+					++total;
+					write_text(status, "{\"games\":" + std::to_string(total) + ",\"updated\":" + std::to_string(std::time(nullptr)) + "}");
+					line = "Playing the format's games (" + std::to_string(games) + " this session, " + std::to_string(total) + " in all" +
+					       (workers > 1 ? ", " + std::to_string(workers) + " at a time)" : ")");
+				}
+				{
+					std::lock_guard<std::mutex> lk(phase_mu);
+					last_phase = line;
+				}
+				if(cfg.progress)
+					cfg.progress(line, static_cast<int>(std::min(elapsed(), session)), static_cast<int>(session));
+				return !stopped() && elapsed() < session;
+			});
+		}
+	};
+	run_workers(workers, worker);
 	// the folder keeps the latest games (the app uploads them as they come)
 	append_keep(dir / "positions.jsonl", {}, 200000);
 	append_keep(dir / "policy_examples.jsonl", {}, 60000);
@@ -672,6 +744,164 @@ std::string contribute_selfplay(const CardDB& db, ScriptCache& scripts, const Co
 	return "{\"games\":" + std::to_string(games) + ",\"total_games\":" + std::to_string(total) + ",\"positions\":" +
 	       std::to_string(rec.positions) + ",\"policy_examples\":" + std::to_string(rec.examples) + ",\"cancelled\":" +
 	       (stopped() ? "true" : "false") + "}";
+}
+
+std::string arena_candidates(const CardDB& db, ScriptCache& scripts, const ArenaConfig& cfg) {
+	const fs::path dir(cfg.dir);
+	std::error_code ec;
+	fs::create_directories(dir, ec);
+	if(cfg.decks.size() < 2)
+		return "{\"error\":\"the format's decks are missing (update the engine)\"}";
+	auto stopped = [&] { return cfg.cancel && cfg.cancel->load(); };
+	const auto t0 = Clock::now();
+	const double session = std::max(1.0, cfg.minutes) * 60.0;
+	auto elapsed = [&] { return std::chrono::duration<double>(Clock::now() - t0).count(); };
+	std::vector<Deck> decks;
+	std::vector<std::shared_ptr<const PieceGuide>> guides;
+	for(const auto& d : cfg.decks) {
+		decks.push_back(d.deck);
+		auto lib = playable_by(db, d.deck, cfg.pool);
+		sort_library(lib, 2000);
+		guides.push_back(lib.empty() ? nullptr : std::make_shared<PieceGuide>(std::move(lib), &db));
+	}
+	// the current bots' parts, and each candidate's bot: the current one with that part replaced
+	auto cur_policy = bot_policy(db, cfg.base_policy);
+	struct Cand {
+		ArenaPart part;
+		std::shared_ptr<const ValueNet> net;
+		std::shared_ptr<const Policy> policy;
+		std::shared_ptr<const NeTiming> timing;
+		std::shared_ptr<const EvalParams> params;
+		int pairs = 0;
+		double sum = 0;
+	};
+	std::vector<Cand> cands;
+	std::string skipped;
+	for(const auto& p : cfg.parts) {
+		Cand c{p, db.value_net(), cur_policy, db.nonengine_timing(), nullptr};
+		bool ok = true;
+		if(p.part == "value_net" || p.part == "value_net_half") {
+			c.net = net_of(p.model);
+			ok = c.net != nullptr;
+		} else if(p.part == "policy") {
+			c.policy = bot_policy(db, p.model);
+			ok = c.policy != nullptr;
+		} else if(p.part == "nonengine_timing") {
+			auto t = std::make_shared<NeTiming>();
+			ok = t->parse(p.model);
+			c.timing = t;
+		} else if(p.part == "eval_params") {
+			auto e = std::make_shared<EvalParams>();
+			ok = e->parse(p.model, nullptr);
+			c.params = e;
+		} else {
+			ok = false;
+		}
+		if(ok)
+			cands.push_back(std::move(c));
+		else
+			skipped += (skipped.empty() ? "" : ", ") + p.part;
+	}
+	if(cands.empty())
+		return "{\"error\":\"no new bots to test right now\",\"skipped\":" + json::quote(skipped) + "}";
+	PlayConfig pc;
+	pc.iterations = cfg.iterations;
+	pc.max_turns = cfg.turns;
+	pc.stop = cfg.cancel;
+	pc.max_seconds = game_seconds();
+	pc.move_limit = move_limit();
+	const unsigned workers = train_workers();
+	pc.threads = threads_per_game(workers);
+	pc.on_stuck = [&](const std::string& replay) {
+		Game g;
+		g.replay = replay;
+		g.last_moves = {"stuck: a move didn't return after being cancelled"};
+		note_slow_game(dir, "stuck-" + std::to_string(std::time(nullptr)), g, true);
+	};
+	std::mutex mu;  // the candidates' counts, the file, the progress line
+	std::string line = "Testing new bots";
+	auto last_tick = Clock::now();
+	pc.tick = [&](double move_s, bool stuck) {
+		std::string phase;
+		{
+			std::lock_guard<std::mutex> lk(mu);
+			if(std::chrono::duration<double>(Clock::now() - last_tick).count() < 1)
+				return;
+			last_tick = Clock::now();
+			phase = line;
+		}
+		if(stuck)
+			phase = "A test game got stuck: close the app and start the session again (its finished pairs are saved)";
+		else if(move_s > 20)
+			phase += " (a move has been running for " + std::to_string(static_cast<int>(move_s)) + " s)";
+		if(cfg.progress)
+			cfg.progress(phase, static_cast<int>(std::min(elapsed(), session)), static_cast<int>(session));
+	};
+	std::mt19937_64 rng(cfg.seed ^ static_cast<uint64_t>(std::time(nullptr)));
+	const uint64_t base_seed = rng();
+	int pairs = 0;
+	auto worker = [&](unsigned w) {
+		std::mt19937_64 wr(base_seed + 104729ull * (w + 1));
+		while(!stopped() && elapsed() < session) {
+			// the part with the fewest pairs this session
+			size_t k = 0;
+			{
+				std::lock_guard<std::mutex> lk(mu);
+				for(size_t i = 1; i < cands.size(); ++i)
+					if(cands[i].pairs < cands[k].pairs)
+						k = i;
+				++cands[k].pairs;  // (taken: the next worker tests another part)
+			}
+			const Cand& c = cands[k];
+			const size_t ia = wr() % decks.size(), ib = wr() % decks.size();
+			const uint64_t seed = wr();
+			double score = 0;
+			bool done = true;
+			for(int g = 0; g < 2 && done; ++g) {
+				// the same decks and shuffle twice: the new bot first, then second
+				const bool new_first = g == 0;
+				const Bot nb0{c.net, c.policy, guides[ia], c.timing, c.params, c.params != nullptr};
+				const Bot ob0{db.value_net(), cur_policy, guides[ia], db.nonengine_timing(), nullptr, false};
+				const Bot nb1{c.net, c.policy, guides[ib], c.timing, c.params, c.params != nullptr};
+				const Bot ob1{db.value_net(), cur_policy, guides[ib], db.nonengine_timing(), nullptr, false};
+				Game r = play_game(db, scripts, decks[ia], decks[ib], seed, pc, new_first ? nb0 : ob0, new_first ? ob1 : nb1,
+				                   [](LiveDuel&) {});
+				if(r.stopped) {
+					done = false;
+					break;
+				}
+				note_slow_game(dir, "arena-" + c.part.part, r);
+				score += new_first ? r.z0 : 1.0 - r.z0;
+			}
+			std::lock_guard<std::mutex> lk(mu);
+			if(!done) {
+				--cands[k].pairs;
+				break;
+			}
+			cands[k].sum += score / 2;
+			++pairs;
+			std::ostringstream o;
+			o.imbue(std::locale::classic());
+			o << "{\"part\":" << json::quote(c.part.part) << ",\"hash\":" << json::quote(c.part.hash) << ",\"pair\":" << score / 2
+			  << ",\"at\":" << std::time(nullptr) << "}";
+			std::ofstream(dir / "arena_pairs.jsonl", std::ios::app | std::ios::binary) << o.str() << "\n";
+			line = "Testing new bots (" + std::to_string(pairs) + " pairs of games this session" +
+			       (workers > 1 ? ", " + std::to_string(workers) + " games at a time)" : ")");
+			if(cfg.progress)
+				cfg.progress(line, static_cast<int>(std::min(elapsed(), session)), static_cast<int>(session));
+		}
+	};
+	run_workers(workers, worker);
+	if(cfg.progress)
+		cfg.progress("idle", 0, 0);
+	std::ostringstream o;
+	o.imbue(std::locale::classic());
+	o << "{\"pairs\":" << pairs << ",\"parts\":[";
+	for(size_t i = 0; i < cands.size(); ++i)
+		o << (i ? "," : "") << "{\"part\":" << json::quote(cands[i].part.part) << ",\"pairs\":" << cands[i].pairs
+		  << ",\"score\":" << (cands[i].pairs ? cands[i].sum / cands[i].pairs : 0.5) << "}";
+	o << "],\"skipped\":" << json::quote(skipped) << ",\"cancelled\":" << (stopped() ? "true" : "false") << "}";
+	return o.str();
 }
 
 std::string deepen_lines(const CardDB& db, ScriptCache& scripts, const DeepenConfig& cfg) {

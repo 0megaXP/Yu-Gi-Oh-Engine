@@ -87,6 +87,33 @@ struct DeepenConfig {
 };
 std::string deepen_lines(const CardDB& db, ScriptCache& scripts, const DeepenConfig& cfg);
 
+// Testing the nightly run's candidates (the app's "Test new bots"): a new part the nightly arena
+// couldn't decide on yet (tools/ml/arena.py: "pending"; the ml-data release's
+// arena-candidates.json holds them) plays the format's games against the current bots, the
+// format's way: the current bots with only that part replaced, each deal played twice with the
+// seats swapped. Each pair's score (0..1, the new bot's) goes to dir/arena_pairs.jsonl as it ends
+// ({"part","hash","pair","at"}), for the app to upload; the next nightly run counts them with its
+// own pairs when the part's hash is still the one tested.
+struct ArenaPart {
+	std::string part;   // value_net, value_net_half, policy, nonengine_timing, eval_params
+	std::string hash;   // the model file's, as the nightly run computes it
+	std::string model;  // the model (JSON)
+};
+struct ArenaConfig {
+	std::vector<LearnOpponent> decks;
+	std::string dir;
+	double minutes = 60;
+	int iterations = 200;  // as the nightly arena
+	int turns = 12;
+	uint64_t seed = 1;
+	std::string base_policy;
+	std::vector<LibraryPiece> pool;
+	std::vector<ArenaPart> parts;
+	const std::atomic<bool>* cancel = nullptr;
+	std::function<void(const std::string& phase, int done, int total)> progress;
+};
+std::string arena_candidates(const CardDB& db, ScriptCache& scripts, const ArenaConfig& cfg);
+
 // Runs the session; returns its report (JSON): the rounds, games, what was kept.
 std::string learn_deck(const CardDB& db, ScriptCache& scripts, const LearnConfig& cfg);
 

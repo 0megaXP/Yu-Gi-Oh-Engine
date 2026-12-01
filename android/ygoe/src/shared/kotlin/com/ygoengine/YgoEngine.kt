@@ -220,6 +220,21 @@ class YgoEngine private constructor(private var handle: Long) : Closeable {
     }
 
     /**
+     * A duel played against the bot in the simulator, for the nightly training: its start
+     * positions for self-play and the moves of [human] (0 or 1; the bot's are left out) judged by
+     * the engine, as JSON lines ([SimLessons.jsonl]). [game]: a name for the duel, unique.
+     */
+    suspend fun simLessons(replay: String, human: Int, game: String): SimLessons {
+        val req = JSONObject().put("task", "sims").put("replay", JSONObject(replay)).put("human", human).put("game", game)
+        val text = runNative(null) { YgoNative.analyze(it, req.toString()) }
+        val o = runCatching { Parse.checked(text) }.getOrElse { e ->
+            throw if (e.message.orEmpty().startsWith("deck must be")) EngineException("this engine can't learn from duels yet: update the engine") else e
+        }
+        if (!o.has("jsonl")) throw EngineException("this engine can't learn from duels yet: update the engine")
+        return SimLessons(o.optInt("starts"), o.optInt("examples"), o.optInt("judged"), o.optString("jsonl"))
+    }
+
+    /**
      * Reference end boards for [deck]: the engine plays [hands] random opening hands going first
      * (no opponent interaction) and keeps the best board for each. About [iterations] search
      * iterations per hand; 20 hands × 1500 takes a minute or two on a phone.
@@ -360,6 +375,27 @@ class YgoEngine private constructor(private var handle: Long) : Closeable {
     }
 
     /**
+     * The nightly run's undecided new bots tested on this device (engine learn.h, "arena"): each
+     * of [candidates] (the ml-data release's arena-candidates.json "parts": part, hash, model)
+     * plays the format's games against the current bots, every deal twice with the seats swapped.
+     * Each pair's score goes to [dir]'s arena_pairs.jsonl as it ends, for the next nightly run.
+     */
+    suspend fun testCandidates(
+        dir: java.io.File,
+        minutes: Double,
+        candidates: org.json.JSONArray,
+        iterations: Int = 200,
+        turns: Int = 12,
+        pool: String? = null,
+        onProgress: ((Progress) -> Unit)? = null,
+    ): SessionReport {
+        val req = JSONObject().put("task", "arena").put("dir", dir.path).put("minutes", minutes).put("parts", candidates)
+            .put("iterations", iterations).put("turns", turns).put("seed", System.nanoTime())
+            .put("pool", pool?.let { runCatching { org.json.JSONArray(it) }.getOrNull() } ?: JSONObject.NULL)
+        return session(req, onProgress)
+    }
+
+    /**
      * Deeper combo lines for the nightly pool (engine learn.h, "deepen"): [decks]' opening hands
      * (empty: the format's decks) searched with [iterations] each, [hands] at a time; each batch's
      * pieces are saved in [dir]/newpieces as soon as it is done.
@@ -386,7 +422,7 @@ class YgoEngine private constructor(private var handle: Long) : Closeable {
         if (!o.has("cancelled")) throw EngineException("this engine can't do this yet: update the engine")
         return SessionReport(
             games = o.optInt("games"), positions = o.optInt("positions"), hands = o.optInt("hands"),
-            pieces = o.optInt("pieces"), cancelled = o.optBoolean("cancelled"),
+            pieces = o.optInt("pieces"), cancelled = o.optBoolean("cancelled"), pairs = o.optInt("pairs"),
         )
     }
 

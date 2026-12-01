@@ -763,7 +763,7 @@ data class LearnReport(
     val status: LearnStatus,
 )
 
-/** What a [YgoEngine.contributeGames] or [YgoEngine.deepenLines] session did. */
+/** What a [YgoEngine.contributeGames], [YgoEngine.deepenLines] or [YgoEngine.testCandidates] session did. */
 data class SessionReport(
     val games: Int,
     val positions: Int,
@@ -771,6 +771,8 @@ data class SessionReport(
     val hands: Int,
     val pieces: Int,
     val cancelled: Boolean,
+    /** Pairs of games played against the current bots (testCandidates). */
+    val pairs: Int = 0,
 )
 
 /** One decision of a reviewed replay: what was played and what the engine's search preferred. */
@@ -794,3 +796,10 @@ data class ReviewMoment(
 data class ReviewOption(val label: String, val mean: Double, val visits: Int)
 
 data class ReplayReview(val decisions: Int, val reviewed: Int, val cancelled: Boolean, val moments: List<ReviewMoment>)
+
+/**
+ * What a simulator duel gives the nightly training ([YgoEngine.simLessons]): [starts] start
+ * positions and [examples] of the person's [judged] decisions as move-policy examples, all as JSON
+ * lines in [jsonl] (uploaded as local-sims-*.jsonl.gz).
+ */
+data class SimLessons(val starts: Int, val examples: Int, val judged: Int, val jsonl: String)

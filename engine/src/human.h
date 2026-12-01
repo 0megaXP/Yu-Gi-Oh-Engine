@@ -31,6 +31,7 @@ struct HumanExampleConfig {
 	int guesses = 4;               // of the other player's hidden cards
 	int max_decisions = 80;        // per game
 	int threads = 1;
+	int players = 3;               // whose decisions: bit 0 player 0, bit 1 player 1
 };
 
 struct HumanExampleStats {
@@ -49,6 +50,13 @@ std::vector<std::string> human_examples(const CardDB& db, ScriptCache& scripts, 
 
 std::vector<std::string> human_examples(const CardDB& db, ScriptCache& scripts, const json::Value& replay, const std::string& game,
                                         const HumanExampleConfig& cfg, HumanExampleStats* stats = nullptr);
+
+// Start positions for self-play from a replay where every card is known (a duel played in the
+// app's simulator): one {"kind":"start",...} line (the format follow.h writes, `ygoe-cli selfplay
+// --starts` reads) at the turn player's first Main Phase 1 decision of each turn from turn 2 on,
+// at most `max_starts`.
+std::vector<std::string> replay_starts(const CardDB& db, ScriptCache& scripts, const json::Value& replay, int max_starts = 6,
+                                       std::string* error = nullptr);
 
 // The weight of a choice the engine rates `gap` below its best answer (before kHumanScale).
 double human_weight(double gap);

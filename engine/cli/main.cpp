@@ -16,6 +16,7 @@
 #include <atomic>
 #include <thread>
 #include <map>
+#include <set>
 #include <random>
 #include <sstream>
 #include <string>
@@ -115,6 +116,8 @@ int usage() {
 	             "  ygoe-cli boardreplay <end_boards.jsonl> --out replay.json [--line N]   (an end board to play turn 2 from)\n"
 	             "  ygoe-cli followall <inputs.jsonl> --out positions.jsonl --summary follows.jsonl [--shard i/n]\n"
 	             "                   (follows the app's uploaded games: one follow request per line)\n"
+	             "  ygoe-cli sims <sims.jsonl> [--starts starts.jsonl] [--examples hex.jsonl] [--example-budget S]\n"
+	             "                   (the app's simulator duels: start positions, the human's moves judged)\n"
 	             "options: --data DIR  --scripts DIR\n");
 	return 2;
 }
@@ -403,6 +406,58 @@ int main(int argc, char** argv) {
 		if(ex_scripts)
 			std::printf("shard %d/%d: %d of the players' moves judged, %d examples (average weight %.2f)\n", shard, shards, judged, examples,
 			            examples ? ex_weight / examples : 0.0);
+		return 0;
+	}
+	if(cmd == "sims") {
+		// Each line: a duel a person played against the bot in the app's simulator, shared from its
+		// training screen ({"game","setup","responses","human":0|1}). Every card is known, so its
+		// positions are start positions for self-play, and the person's moves (never the bot's) are
+		// move-policy examples weighed by the engine's judgement of them (human.h).
+		if(a.pos.size() < 2)
+			return usage();
+		ScriptCache scripts(a.get("scripts", "third_party/CardScripts"));
+		std::ifstream in(a.pos[1]);
+		std::ofstream so(a.get("starts", "/dev/null")), exo;
+		const std::string ex_path = a.get("examples", "");
+		if(!ex_path.empty())
+			exo.open(ex_path);
+		const double ex_budget = std::stod(a.get("example-budget", "1e9"));
+		const auto t0 = std::chrono::steady_clock::now();
+		HumanExampleConfig hc;
+		hc.game_seconds = std::stod(a.get("example-seconds", "30"));
+		int games = 0, bad = 0, starts = 0, examples = 0, judged = 0;
+		std::set<std::string> seen;
+		std::string line;
+		while(std::getline(in, line)) {
+			if(line.empty())
+				continue;
+			const json::Value v = json::Value::parse(line);
+			const std::string game = v["game"].str();
+			const int human = static_cast<int>(v["human"].integer(-1));
+			if(!v.is_object() || game.empty() || !seen.insert(game).second)
+				continue;
+			++games;
+			std::string err;
+			const auto st = replay_starts(db, scripts, v, 6, &err);
+			if(!err.empty()) {
+				++bad;
+				continue;
+			}
+			for(const auto& l : st)
+				so << l << "\n";
+			starts += static_cast<int>(st.size());
+			if(!ex_path.empty() && (human == 0 || human == 1) &&
+			   std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < ex_budget) {
+				hc.players = 1 << human;
+				HumanExampleStats hs;
+				for(const auto& e : human_examples(db, scripts, v, "sim-" + game, hc, &hs))
+					exo << e << "\n";
+				exo.flush();
+				examples += hs.examples, judged += hs.decisions;
+			}
+		}
+		std::printf("%d simulator duels (%d unreadable): %d start positions, %d of the person's moves judged, %d examples\n", games, bad,
+		            starts, judged, examples);
 		return 0;
 	}
 	if(cmd == "json") {

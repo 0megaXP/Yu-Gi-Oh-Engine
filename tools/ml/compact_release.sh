@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Packs the ml-data release's many small uploads into archive files (a release holds at most
 # 1000 assets; at 1000 every upload fails): replays-* (all) and inputs-*, local-pos-*,
-# local-pol-* older than a day into one archive each (tools/ml/compact.py: read like the files
+# local-pol-*, local-sims-* older than a day into one archive each (tools/ml/compact.py: read like the files
 # they replace), and local-newpieces-* into one library file (the pool job merges and deletes it).
 # Needs GH_TOKEN with contents: write; run from the repository root.
 set -uo pipefail
@@ -76,4 +76,5 @@ pack local-newpieces- local-newpieces-0-archive.json pieces all
 pack inputs- inputs-0-z-archive.jsonl.gz inputs old
 pack local-pos- local-pos-0-archive.jsonl.gz lines old
 pack local-pol- local-pol-0-archive.jsonl.gz lines old
+pack local-sims- local-sims-0-archive.jsonl.gz lines old
 echo "ml-data: $(gh api --paginate "repos/$REPO/releases/tags/ml-data" --jq '.assets | length' | awk '{s+=$1} END {print s}') assets"

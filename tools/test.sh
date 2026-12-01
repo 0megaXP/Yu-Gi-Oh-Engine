@@ -73,7 +73,7 @@ build/ygoe-cli netcheck "$OUT/learn-net.json" "$OUT/learn-pos.jsonl" > "$OUT/net
 head -1 "$OUT/netcheck.txt" | grep -qE '^-?[0-9]'
 echo "== the app's training modes: the format's games and deeper combo lines, saved as they finish"
 python3 - "$OUT" <<'PY'
-import json, sys
+import json, os, sys
 def ydk(p):
     parts, cur = {"main": [], "extra": [], "side": []}, "main"
     for l in open(p):
@@ -86,11 +86,17 @@ decks = [dict(ydk(p), name=p) for p in ("examples/decks/angelechy_luna_mardelpla
 out = sys.argv[1]
 json.dump({"task": "contribute", "dir": out + "/contrib", "minutes": 1, "iterations": 20, "turns": 4, "decks": decks}, open(out + "/contrib.json", "w"))
 json.dump({"task": "deepen", "dir": out + "/deepen", "minutes": 1, "iterations": 60, "hands": 1, "decks": decks[:1]}, open(out + "/deepen.json", "w"))
+# testing a candidate: the current move policy against itself (any part with a model)
+parts = [{"part": "policy", "hash": "h1", "model": open("data/policy.json").read()}] if os.path.exists("data/policy.json") else []
+parts.append({"part": "eval_params", "hash": "h2", "model": "{}"})
+json.dump({"task": "arena", "dir": out + "/arena", "minutes": 1, "iterations": 20, "turns": 4, "decks": decks, "parts": parts}, open(out + "/arena.json", "w"))
 PY
 build/ygoe-cli json analyze "$OUT/contrib.json" | grep -q '"games":[1-9]'
 [ -s "$OUT/contrib/positions.jsonl" ]
 build/ygoe-cli json analyze "$OUT/deepen.json" | grep -q '"batches":[1-9]'
 ls "$OUT/deepen/newpieces/"*.json > /dev/null
+build/ygoe-cli json analyze "$OUT/arena.json" | grep -q '"pairs":[1-9]'
+grep -q '"hash":"h[12]","pair":' "$OUT/arena/arena_pairs.jsonl"
 build/ygoe-cli pool-merge "$OUT/none.json" "$OUT/deepen/newpieces/"*.json --out "$OUT/pool.json" | grep -q "shared pool"
 echo "== training: a game past its time limit is cut, and its last moves are kept"
 YGOE_GAME_SECONDS=5 build/ygoe-cli learn examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
@@ -175,6 +181,15 @@ build/ygoe-cli duel examples/decks/angelechy_luna_mardelplata_2026-11.ydk exampl
   --bot0 easy --bot1 easy --turns 4 --seed 11 --save "$OUT/sim.json" | grep -v "^  >\|bot decisions\|^$" > "$OUT/sim.txt"
 build/ygoe-cli simreplay "$OUT/sim.json" | grep -v "^  >\|^after\|  chain:\|  next:\|^$" | diff -q - "$OUT/sim.txt" > /dev/null
 grep -q " targets " "$OUT/sim.txt"
+echo "== simulator duels for training: start positions and the person's moves judged"
+python3 - "$OUT/sim.json" "$OUT/sims.jsonl" <<'PY2'
+import json, sys
+r = json.load(open(sys.argv[1]))
+json.dump({"game": "t1", "human": 0, "setup": r["setup"], "responses": r["responses"]}, open(sys.argv[2], "w"))
+PY2
+build/ygoe-cli sims "$OUT/sims.jsonl" --starts "$OUT/sims_starts.jsonl" --examples "$OUT/sims_hex.jsonl" --example-seconds 8 > "$OUT/sims.txt"
+grep -q '"kind":"start","src":"sim","turn":2,' "$OUT/sims_starts.jsonl"
+grep -q '"kind":"hex","game":"sim-t1"' "$OUT/sims_hex.jsonl"
 echo "== zones: Elfnote Regina goes to the center; a Pendulum deck keeps its Pendulum Zones free"
 # (examples/sim_elfnote_mirror.json: an app bot-vs-bot duel where both went wrong)
 build/ygoe-cli simreplay examples/sim_elfnote_mirror.json --at 27 --options | grep -A1 "next: P1 place, minor" | grep -q "Monster Zone, column 3"

@@ -118,6 +118,13 @@ jobs:
           gh release download ml-data --pattern 'replays-*.jsonl.gz' --dir replays 2>/dev/null || true
           gh release download ml-data --pattern 'app-*.json' --dir app 2>/dev/null || true
           python3 tools/ml/replays.py replays app/replays.jsonl app/starts.jsonl app/follow_report.json
+          # duels people played against the bot in the app's simulator (local-sims-*: every card
+          # known, made on their computer when they share their training data; engine/src/human.h):
+          # their start positions join the real games'
+          mkdir -p sims
+          gh release download ml-data --pattern 'local-sims-*.jsonl.gz' --dir sims 2>/dev/null || true
+          for f in sims/*.gz; do [ -f "$f" ] && zcat "$f" | grep '"kind":"start"' >> app/starts.jsonl; done || true
+          echo "$(cat sims/*.gz 2>/dev/null | zcat 2>/dev/null | grep -c '"kind":"start"') start positions from simulator duels"
           ls -la app
           # the decks the bots guess the opponent's from: the top cuts and the real games' decks
           python3 tools/ml/decklib.py format --lists meta/lists.json --starts app/starts.jsonl --out data/deck_library.json
@@ -432,6 +439,14 @@ jobs:
           # real players' moves from every followed game (tonight's and the follow cache's), judged
           # by the engine (human.h): they teach with the bots' searches
           grep -rh --include='*.jsonl' '"kind":"hex"' followed > human-moves.jsonl || true
+          # and the moves people made against the bot in the app's simulator (local-sims-*, judged
+          # on their computer the same way)
+          mkdir -p sims
+          gh release download ml-data --pattern 'local-sims-*.jsonl.gz' --dir sims 2>/dev/null || true
+          for f in sims/*.gz; do [ -f "$f" ] && zcat "$f" | grep '"kind":"hex"' >> human-moves.jsonl; done || true
+          # what the computers sent that this run learns from (the keep job reports it, the app shows it)
+          mkdir -p candidate
+          python3 tools/ml/night_report.py used candidate/local-used.json history policy-history sims || true
           echo "$(wc -l < human-moves.jsonl) real players' moves as policy examples" | tee -a "$GITHUB_STEP_SUMMARY"
           build/ygoe-cli policy-train "policy-night-${{ github.run_id }}.jsonl" policy-history/*.jsonl human-moves.jsonl $init \
             --out new_policy.json --report policy_report.json --epochs 4 || echo '{}' > policy_report.json
@@ -580,8 +595,20 @@ jobs:
         run: |
           mkdir -p arena
           mkdir -p pending
+          # the pairs people's computers played against the undecided parts (the app's "Test new
+          # bots", local-arena-*): counted with the runners' when the model is still the one tested
+          mkdir -p local-arena
+          gh api --paginate "repos/${{ github.repository }}/releases/tags/ml-data" --jq '.assets[] | select(.name | startswith("local-arena-")) | "\(.id) \(.name)"' > local-arena/ids.txt || true
+          while read -r id name; do
+            gh api -H "Accept: application/octet-stream" "repos/${{ github.repository }}/releases/assets/$id" > "local-arena/$name" || rm -f "local-arena/$name"
+          done < local-arena/ids.txt
+          python3 tools/ml/local_arena.py collect local-arena candidate arena | tee -a "$GITHUB_STEP_SUMMARY" || true
           python3 tools/ml/arena.py arena --pending candidate/pending.json --out-pending pending/state.json \
             --run "${{ github.run_id }}" > arena.json
+          # (counted: those files go; the ones uploaded since stay for the next run)
+          while read -r id name; do
+            [ -f "local-arena/$name" ] && gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$id" > /dev/null || true
+          done < local-arena/ids.txt
           cat arena.json
           changed=""
           # the non-engine values are measurements: kept every run
@@ -654,10 +681,19 @@ jobs:
           if [ "$(cat pending/state.json)" != "{}" ]; then
             tar czf arena-pending.tar.gz pending
             gh release upload ml-data arena-pending.tar.gz --clobber || true
+            # the same parts for people's computers to test (the app's "Test new bots")
+            python3 tools/ml/local_arena.py candidates pending arena-candidates.json --run "${{ github.run_id }}" \
+              --iterations "$ITERATIONS" --turns "$TURNS" && gh release upload ml-data arena-candidates.json --clobber || true
           else
             gh release delete-asset ml-data arena-pending.tar.gz -y 2>/dev/null || true
+            gh release delete-asset ml-data arena-candidates.json -y 2>/dev/null || true
           fi
           changed="$won${won:+${changed:+, }}$changed"
+          # what this run did with what people's computers sent (the app's training screen reads it)
+          gh release download ml-data --pattern 'night-reports.json' 2>/dev/null || true
+          python3 tools/ml/night_report.py report --used candidate/local-used.json --arena arena.json --arena-dir arena \
+            --arena-files local-arena/ids.txt --run "${{ github.run_id }}" --changed "$changed" --reports night-reports.json \
+            --out night-reports.json && gh release upload ml-data night-reports.json --clobber || true
           if [ -n "$changed" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
