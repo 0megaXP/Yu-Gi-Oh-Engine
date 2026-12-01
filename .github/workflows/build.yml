@@ -18,7 +18,7 @@ jobs:
       - name: Fetch rules core, scripts and card data
         run: tools/bootstrap.sh
       - name: NumPy (tools/ml/train.py)
-        run: python3 -m pip install --quiet --break-system-packages numpy || sudo apt-get install -y python3-numpy
+        run: python3 -m pip install --quiet --break-system-packages numpy scipy || sudo apt-get install -y python3-numpy python3-scipy
       - name: Build and test
         run: tools/test.sh
 

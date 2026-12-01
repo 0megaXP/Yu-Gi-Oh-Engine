@@ -6,9 +6,12 @@
 // (tools/ml/train.py, from self-play games). With no network loaded nothing changes.
 //
 // File format (JSON): {"version":1, "features":N, "mean":[N], "std":[N],
-//   "layers":[{"in":N,"out":H,"w":[H*N row-major],"b":[H]}, ...], "scale":s}
-// Hidden layers use tanh, the last one is linear with one output; the result times `scale` is
-// the correction to raw.
+//   "layers":[{"in":N,"out":H,"w":[H*N row-major],"b":[H]}, ...], "scale":s,
+//   "cards":[[id, w], ...]}
+// Hidden layers use tanh, the last one is linear with one output; that output plus the weights of
+// the position's card features (Evaluator::card_ids, B1: learned per card and matchup; absent or
+// near zero for cards with few games, so the hand-written evaluator decides for those), times
+// `scale`, is the correction to raw.
 #pragma once
 #include <memory>
 #include <string>
@@ -22,6 +25,9 @@ public:
 	bool load_file(const std::string& path, std::string* err = nullptr);
 	// Correction to the evaluator's raw value for this position (features as Evaluator::features).
 	double correction(const std::vector<float>& features) const;
+	// With the position's card features (Evaluator::card_ids).
+	double correction(const std::vector<float>& features, const std::vector<uint32_t>& card_ids) const;
+	bool has_cards() const { return !cards_.empty(); }
 	size_t inputs() const { return mean_.size(); }
 	const std::string& id() const { return id_; }
 
@@ -33,6 +39,7 @@ private:
 	std::vector<float> mean_, std_;
 	std::vector<Layer> layers_;
 	double scale_ = 1.0;
+	std::vector<float> cards_;  // per card feature id; empty: none
 	std::string id_;
 };
 

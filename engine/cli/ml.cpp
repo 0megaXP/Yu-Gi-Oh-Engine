@@ -23,6 +23,7 @@
 //
 //   ygoe-cli arena <a.ydk> [<b.ydk> ...] --games N --net new.json [--vs old.json|none]
 //            [--policy new_policy.json] [--vs-policy old_policy.json|none] [--libraries DIR] ...
+//            [--params new.json] [--vs-params old.json|none]
 //            [--iterations 300] [--turns 14] [--seed S] [--out result.json]
 //     The same bots, one with the new network and policy, one with the old: every deal is played
 //     twice, the same decks and shuffles, the two bots swapping seats (that cancels most of the
@@ -62,6 +63,7 @@
 #include "carddb.h"
 #include "deck.h"
 #include "duel.h"
+#include "eval_params.h"
 #include "evaluate.h"
 #include "json.h"
 #include "live.h"
@@ -189,6 +191,20 @@ bool load_decks(const std::vector<std::string>& paths, const CardDB& db, const O
 	return true;
 }
 
+// Evaluator settings for a bot (eval_params.h): a file, or "none" (all off).
+std::shared_ptr<const EvalParams> params_from(const std::string& path) {
+	auto p = std::make_shared<EvalParams>();
+	if(path.empty() || path == "none")
+		return p;
+	std::ifstream f(path);
+	std::stringstream ss;
+	ss << f.rdbuf();
+	std::string err;
+	if(!p->parse(ss.str(), &err))
+		std::fprintf(stderr, "%s: %s (settings off)\n", path.c_str(), err.c_str());
+	return p;
+}
+
 std::shared_ptr<const NeTiming> timing_from(const std::string& path, const CardDB& db) {
 	if(path.empty())
 		return db.nonengine_timing();
@@ -252,6 +268,7 @@ struct Pos {
 	double raw;
 	uint8_t me;
 	uint32_t turn;
+	std::vector<uint32_t> c;  // card features (Evaluator::card_ids)
 };
 
 // The nightly self-play and arena: a move past 120 s (YGOE_MOVE_SECONDS) is cancelled, and a
@@ -285,6 +302,9 @@ int write_positions(std::ofstream& out, const std::vector<Pos>& pos, const Game&
 		out << ",\"f\":[";
 		for(size_t i = 0; i < p.f.size(); ++i)
 			out << (i ? "," : "") << p.f[i];
+		out << "],\"c\":[";
+		for(size_t i = 0; i < p.c.size(); ++i)
+			out << (i ? "," : "") << p.c[i];
 		out << "]}\n";
 		++n;
 	}
@@ -479,7 +499,7 @@ int run_selfplay(const std::vector<std::string>& decks_paths, const CardDB& db, 
 				const uint8_t next = static_cast<uint8_t>(1 - b.turn_player);
 				for(uint8_t me = 0; me < 2; ++me) {
 					auto ev = base.evaluate(b, me, next);
-					pos.push_back({base.features(b, me, next, ev.value), ev.raw, me, b.turn});
+					pos.push_back({base.features(b, me, next, ev.value), ev.raw, me, b.turn, base.card_ids(b, me)});
 				}
 			};
 			Game g = play_game(db, scripts, d0, d1, gseed, gpc2, b0, b1, record, hook, &current);
@@ -622,6 +642,10 @@ int run_arena(const std::vector<std::string>& decks_paths, const CardDB& db, Scr
 	auto old_pol = policy_from(get("vs-policy", ""), phone, db);
 	auto fresh_t = timing_from(get("ne-timing", ""), db);
 	auto old_t = timing_from(get("vs-ne-timing", ""), db);
+	// --params / --vs-params: evaluator settings (eval_params.h), unset: the card database's
+	const bool params_set = opt.count("params") || opt.count("vs-params");
+	auto fresh_p = params_from(get("params", ""));
+	auto old_p = params_from(get("vs-params", ""));
 	const int games = std::stoi(get("games", "8"));
 	PlayConfig pc;
 	pc.max_seconds = 900;  // a game the bots keep repeating something in is cut, not waited for
@@ -640,8 +664,8 @@ int run_arena(const std::vector<std::string>& decks_paths, const CardDB& db, Scr
 		const size_t ia = pair % decks.size();
 		const size_t ib = (pair / decks.size() + 1 + pair) % decks.size();
 		const bool new_first = gi % 2 == 0;
-		const Bot nb0{fresh, fresh_pol, dk.guides[ia], fresh_t}, ob0{old, old_pol, dk.guides[ia], old_t};
-		const Bot nb1{fresh, fresh_pol, dk.guides[ib], fresh_t}, ob1{old, old_pol, dk.guides[ib], old_t};
+		const Bot nb0{fresh, fresh_pol, dk.guides[ia], fresh_t, fresh_p, params_set}, ob0{old, old_pol, dk.guides[ia], old_t, old_p, params_set};
+		const Bot nb1{fresh, fresh_pol, dk.guides[ib], fresh_t, fresh_p, params_set}, ob1{old, old_pol, dk.guides[ib], old_t, old_p, params_set};
 		Game g = play_game(db, scripts, decks[ia], decks[ib], seed * 104729 + static_cast<uint64_t>(pair), pc, new_first ? nb0 : ob0,
 		              new_first ? ob1 : nb1, [](LiveDuel&) {});
 		const double r = new_first ? g.z0 : 1.0 - g.z0;
@@ -862,6 +886,7 @@ int run_pool_merge(const std::vector<std::string>& files, const CardDB& db, cons
 int run_policy_train(const std::vector<std::string>& files, const CardDB& db, const Opts& opt) {
 	auto get = [&](const std::string& k, const std::string& def) { return opt_get(opt, k, def); };
 	std::vector<PolicyExample> train, val;
+	std::vector<char> val_human;  // per held-out example: a real player's move (human.h)
 	std::hash<std::string> h;
 	for(const auto& path : files) {
 		std::ifstream in(path);
@@ -884,15 +909,29 @@ int run_policy_train(const std::vector<std::string>& files, const CardDB& db, co
 			if(e.options.size() < 2 || e.prior.size() != e.options.size() || e.target.size() != e.options.size())
 				continue;
 			e.chosen = static_cast<int>(std::max_element(e.target.begin(), e.target.end()) - e.target.begin());
-			(h(v["g"].str()) % 100 < 15 ? val : train).push_back(std::move(e));
+			e.weight = static_cast<float>(v["w"].num(1));
+			if(!(e.weight > 0))
+				continue;
+			if(h(v["g"].str()) % 100 < 15) {
+				val.push_back(std::move(e));
+				val_human.push_back(v["kind"].str() == "hex");
+			} else {
+				train.push_back(std::move(e));
+			}
 		}
 	}
 	if(val.empty())  // few games: every 7th example instead
 		for(size_t i = train.size(); i-- > 0;)
 			if(i % 7 == 3) {
 				val.push_back(std::move(train[i]));
+				val_human.push_back(0);
 				train.erase(train.begin() + static_cast<long>(i));
 			}
+	// the held-out real players' moves and the bots' searches apart: what's learned from one
+	// mustn't make the other worse
+	std::vector<PolicyExample> val_h, val_s;
+	for(size_t i = 0; i < val.size(); ++i)
+		(val_human[i] ? val_h : val_s).push_back(val[i]);
 	if(train.empty() || val.empty()) {
 		std::fprintf(stderr, "not enough policy examples (%zu training, %zu held out)\n", train.size(), val.size());
 		return 1;
@@ -902,13 +941,16 @@ int run_policy_train(const std::vector<std::string>& files, const CardDB& db, co
 	if(opt.count("init"))
 		p.from_json(read_file(opt.at("init")));
 	const double rule_loss = rules.loss_of(val), before = p.loss_of(val);
+	const double h_before = p.loss_of(val_h), s_before = p.loss_of(val_s);
 	auto tl = p.train(train, std::stoi(get("epochs", "4")), std::stod(get("rate", "0.05")));
 	const double after = p.loss_of(val);
 	std::ofstream(get("out", "policy.json")) << p.to_json();
 	std::ostringstream r;
 	r << "{\"examples\":" << train.size() << ",\"validation_examples\":" << val.size() << ",\"rules_logloss\":" << rule_loss
 	  << ",\"init_logloss\":" << before << ",\"policy_logloss\":" << after << ",\"train_logloss_before\":" << tl.first
-	  << ",\"train_logloss_after\":" << tl.second << "}";
+	  << ",\"train_logloss_after\":" << tl.second << ",\"human_validation_examples\":" << val_h.size()
+	  << ",\"human_init_logloss\":" << h_before << ",\"human_policy_logloss\":" << p.loss_of(val_h)
+	  << ",\"selfplay_init_logloss\":" << s_before << ",\"selfplay_policy_logloss\":" << p.loss_of(val_s) << "}";
 	std::printf("%s\n", r.str().c_str());
 	if(opt.count("report"))
 		std::ofstream(opt.at("report")) << r.str() << "\n";
@@ -964,7 +1006,10 @@ int run_netcheck(const std::string& net_path, const std::string& positions) {
 		std::vector<float> f;
 		for(size_t i = 0; i < v["f"].size(); ++i)
 			f.push_back(static_cast<float>(v["f"][i].num(0)));
-		std::printf("%.6f\n", net.correction(f));
+		std::vector<uint32_t> c;
+		for(size_t i = 0; i < v["c"].size(); ++i)
+			c.push_back(static_cast<uint32_t>(v["c"][i].integer(0)));
+		std::printf("%.6f\n", net.correction(f, c));
 	}
 	return 0;
 }

@@ -8,6 +8,8 @@
 
 namespace ygoe {
 
+constexpr size_t kCardDim = 1u << 18;  // Evaluator::kCardFeatureDim
+
 namespace {
 std::vector<float> floats(const json::Value& v) {
 	std::vector<float> out;
@@ -50,6 +52,15 @@ bool ValueNet::parse(const std::string& text, std::string* err) {
 	}
 	if(layers_.empty() || in != 1)
 		return fail("value net: the last layer must have one output");
+	cards_.clear();
+	if(v["cards"].size() > 0) {
+		cards_.assign(kCardDim, 0.0f);
+		for(const auto& e : v["cards"].items()) {
+			const auto id = static_cast<uint64_t>(e[0].integer(0));
+			if(id < kCardDim)
+				cards_[id] = static_cast<float>(e[1].num(0));
+		}
+	}
 	return true;
 }
 
@@ -63,6 +74,18 @@ bool ValueNet::load_file(const std::string& path, std::string* err) {
 	std::stringstream ss;
 	ss << f.rdbuf();
 	return parse(ss.str(), err);
+}
+
+double ValueNet::correction(const std::vector<float>& x, const std::vector<uint32_t>& ids) const {
+	if(layers_.empty() || x.size() != mean_.size())
+		return 0.0;
+	double card = 0;
+	if(!cards_.empty())
+		for(uint32_t id : ids)
+			if(id < cards_.size())
+				card += cards_[id];
+	const double out = correction(x) + scale_ * card;
+	return std::isfinite(out) ? out : 0.0;
 }
 
 double ValueNet::correction(const std::vector<float>& x) const {

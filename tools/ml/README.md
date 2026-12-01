@@ -22,6 +22,22 @@ Extra Deck sizes, lasting locks, and the hand-written value. Then: whose turn is
 turn it is, the turn number and the hand-written raw value. Cards are described by what they
 do, not by name, so the network works for cards it never saw.
 
+Card values (`"cards"` in the file, `Evaluator::card_ids`): every card of the position also
+counts by itself, by whose it is (yours / the other player's), where it is (hand, face-up or
+face-down monster, face-up or face-down Spell/Trap, GY, banished), once for every matchup and once
+for the archetype it faces: a weight per (hashed) feature, added to the layers' correction. So the
+network can learn that Skull Meister in hand is worth less against Angelechy than the formula
+says. `train.py` fits these weights after the layers, on what they leave unexplained, with a ridge
+prior (`--card-prior`, 200 positions' worth of evidence): a card seen in few positions keeps a
+weight near 0, so the hand-written evaluator decides for it. They are kept only if they predict
+the held-out games better, and they go through the same check and arena as the network. With
+them come next-turn features: each monster in the hand that needs tributes (Evil Box), ready
+(enough spare monsters on the field) or waiting, by its ATK, so the value of setting up next
+turn's play is learned rather than written as a rule.
+
+Positions of games cut at the turn limit (`"fin":0`) count half: their label is the evaluator's
+own estimate, not a result, and the network would partly learn to agree with itself.
+
 ## The move policy
 
 The bots' search tries the plays a move policy (`engine/src/policy.h`) rates highly first. It
@@ -31,6 +47,29 @@ Here it learns from the bots' searches: at a decision, each option's share of th
 visits is its target (the AlphaZero way), so the next searches spend their iterations where
 deep search ended up anyway. Searches use it at half its weights (`Policy::kSelfPlayScale`): it
 nudges the search rather than steering it while it learns from the bots' own searches.
+
+It also learns from real players (`engine/src/human.h`): the follow job walks through every
+followed game (`followall --examples`) and, at each real decision with two or more answers, the
+engine values every answer with a short search from that player's view. The player's choice is an
+example weighted by how the engine rates it: full weight within 0.02 of its best answer, less the
+worse it rates it (at least a tenth), times 2 against the bots' own searches. Every replay teaches;
+the engine decides how much each move does (and when players keep winning with a move it rates low,
+the value network's training on those games raises its rating). The examples are kept in the
+follow cache with the positions, so every game teaches every run. The new policy is kept only if
+it predicts the held-out real moves and the held-out searches no worse, and wins its arena test.
+
+## Evaluator settings (`engine/src/eval_params.h`)
+
+Settings of the hand-written evaluator that are tested like a learned part:
+`tools/ml/eval_params.json` is the proposal, `data/eval_params.json` what the bots use. When the
+two differ (and the proposal isn't the one in `data/eval_params.rejected.json`), the arena tests
+the proposal against the current settings (`ygoe-cli arena --params / --vs-params`); kept, it's
+committed to `data/`; rejected, it's remembered and not tested again.
+
+- `hand_trap_prior`: a hand trap's worth in the hand moves by its measured value in the matchup
+  (`data/nonengine_values.json`: win rate when drawn early minus when not, for this deck's
+  archetype against the other's), weighted by the games behind it (full from 300), within ±0.35.
+  The first proposal is 5. Once the card values above have enough data, it can go back to 0.
 
 ## Non-engine (`engine/src/nonengine.h`)
 
@@ -122,7 +161,7 @@ what they stop and their measured value.
    and the real games (each game once, counted 3 times), continuing from the current network.
    `ygoe-cli policy-train` learns the policy from this run's searches plus the last 5 runs'.
    15% of the games are held out for both.
-6. **Check**: each must predict the held-out games better than now (validation log-loss lower
+6. **Check** (`tools/ml/check.py`, tested in `tools/test.sh`): each must predict the held-out games better than now (validation log-loss lower
    by 0.002: the network against the plain evaluator's, the policy against the current one's
    and the rules'). What passes is the candidate; the rest stays as it is.
 7. **Arena**: each new part that passed its check is tested alone: the current bots with only
@@ -195,7 +234,7 @@ combination and order of the monsters in the hand and on the field, mostly insid
 functions it calls, and ran for hours; normal checks need a tiny fraction.
 
 Each Learn run starts the next one as it ends (the `next` job, `chained=true`), and that run's gate
-job lets it go at once: runs follow each other back to back, about 5 hours each (until 1 Dec the gate
+job (`tools/ml/gate.py`, tested in `tools/test.sh`) lets it go at once: runs follow each other back to back, about 5 hours each (until 1 Dec the gate
 held a run until 5 h 45 min after the previous start, for a 6-hour rhythm: an idle wait of up to an
 hour). Only after a run that lasted under 30 minutes (it failed early: a broken build would start run
 after run) does the gate wait an hour first. GitHub's schedule alone wasn't enough: it started fixed

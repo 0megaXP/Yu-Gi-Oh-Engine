@@ -12,6 +12,44 @@ cmake --build build -j
 cmake -S . -B build-jni -DCMAKE_BUILD_TYPE=Release -DYGOE_BUILD_JNI=ON -DYGOE_BUILD_CLI=OFF >/dev/null
 cmake --build build-jni -j
 
+echo "== exact checks on positions built by hand (engine/cli/unit.cpp)"
+build/ygoe-cli unit > "$OUT/unit.txt" || { cat "$OUT/unit.txt"; exit 1; }
+echo "== the Learn workflow's gate (tools/ml/gate.py): chained runs go at once, the hourly backup waits for an hour without runs"
+python3 - <<'PY'
+import datetime, sys
+sys.path.insert(0, "tools/ml")
+import gate
+now = datetime.datetime(2026, 12, 1, 16, 0, tzinfo=datetime.timezone.utc)
+done = {"id": 3, "status": "completed", "run_started_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T15:00:00Z"}
+parent = {"id": 4, "status": "in_progress", "run_started_at": "2026-12-01T11:00:00Z", "updated_at": "2026-12-01T15:59:00Z"}
+me = {"id": 5, "status": "in_progress", "run_started_at": "2026-12-01T15:59:00Z", "updated_at": "2026-12-01T15:59:00Z"}
+d = gate.decide([done, parent, me], 5, 4, True, "workflow_dispatch", now)
+assert d["go"] and d["wait"] == 0, d                    # chained: at once (the parent still finishing)
+d = gate.decide([done, parent, me], 5, 0, False, "schedule", now)
+assert not d["go"], d                                   # hourly, a run going: no
+d = gate.decide([done, me], 5, 0, False, "schedule", now)
+assert d["go"] and d["ended"] == 60, d                  # hourly, the last ended an hour ago: go
+quick = dict(parent, run_started_at="2026-12-01T15:50:00Z")
+d = gate.decide([quick, me], 5, 4, True, "workflow_dispatch", now)
+assert d["go"] and d["wait"] == 3600, d                 # the run before failed early: an hour first
+PY
+echo "== the train job's check (tools/ml/check.py): what predicts better goes to the arena, the evaluator settings' proposal too"
+rm -rf "$OUT/check" && mkdir -p "$OUT/check/data" "$OUT/check/tools/ml"
+cp tools/ml/eval_params.json "$OUT/check/tools/ml/"
+( cd "$OUT/check"
+  echo '{"net_logloss":0.60,"base_logloss":0.65}' > report.json
+  echo '{"policy_logloss":0.9,"init_logloss":1.0,"rules_logloss":1.1,"human_validation_examples":5,"human_policy_logloss":1.2,"human_init_logloss":1.0,"selfplay_policy_logloss":0.8,"selfplay_init_logloss":0.8}' > policy_report.json
+  echo '{}' > ne_report.json
+  echo '{"layers":[]}' > new_net.json; echo '{}' > new_policy.json
+  GITHUB_OUTPUT=out.txt python3 ../../tools/ml/check.py > check.txt
+  python3 -c "
+import json
+c = json.load(open('candidate/changed.json'))
+assert c['value_net'] and not c['policy'] and c['eval_params'], c   # the policy predicts real moves worse: not tested
+assert 'arena=yes' in open('out.txt').read()"
+  cp tools/ml/eval_params.json data/eval_params.json && rm -rf candidate
+  GITHUB_OUTPUT=out.txt python3 ../../tools/ml/check.py > check.txt
+  python3 -c "import json; assert not json.load(open('candidate/changed.json'))['eval_params']" )
 echo "== CLI analyze (practice)"
 build/ygoe-cli analyze examples/angelechy_first_practice.txt --iterations 300 --verify-iterations 80 --lines 1 > "$OUT/practice.txt"
 grep -q "^#1 " "$OUT/practice.txt"
@@ -66,7 +104,9 @@ grep -q "> P0 chain:" "$OUT/tbls.txt"
 grep -q "a card script ran too long and was stopped" "$OUT/tbls.err"
 echo "== a hand trap is never Normal Summoned face-up for a body (Set, or kept); it still is as Synchro/Link material"
 timeout 400 build/ygoe-cli simreplay examples/sim_brick_toon_angelechy.json --at 106 --bot normal --iterations 300 > "$OUT/ht_keep.txt" 2>/dev/null
-timeout 400 build/ygoe-cli simreplay examples/sim_toon_tribute_body.json --at 9 --bot normal --iterations 300 > "$OUT/ht_body.txt" 2>/dev/null
+YGOE_RULES=1 timeout 400 build/ygoe-cli simreplay examples/sim_toon_tribute_body.json --at 9 --bot normal --iterations 300 > "$OUT/ht_body.txt" 2> "$OUT/ht_body_rules.txt"
+# (the search wants Ghost Ogre on the field: the named rule turns the face-up summon into a Set or keeps it)
+grep -q "^rule hand-trap-body: Normal Summon Ghost Ogre" "$OUT/ht_body_rules.txt"
 for f in ht_keep ht_body; do
   grep -q "^  > P0 idle: " "$OUT/$f.txt"
   if grep -q "^  > P0 idle: Normal Summon " "$OUT/$f.txt"; then echo "$f: a hand trap Normal Summoned for nothing"; exit 1; fi
@@ -81,6 +121,22 @@ grep -q "^\[P1\] takes 1700 LP" "$OUT/beater.txt"
 timeout 600 build/ygoe-cli simreplay "$OUT/beater_ash.json" --bot normal --iterations 300 --moves 6 > "$OUT/beater_ash.txt" 2>/dev/null
 grep -q "^  > P0 idle: " "$OUT/beater_ash.txt"
 if grep -q "^  > P0 idle: Normal Summon Ash" "$OUT/beater_ash.txt"; then echo "Ash Normal Summoned to attack for 0"; exit 1; fi
+echo "== real players' moves become policy examples, weighted by the engine's valuation (human.h)"
+python3 -c "import glob,gzip,sys; f=gzip.open(sorted(glob.glob('tools/ml/inputs/*.jsonl.gz'))[0],'rt'); sys.stdout.write(''.join(f.readline() for _ in range(3)))" > "$OUT/human_in.jsonl"
+build/ygoe-cli followall "$OUT/human_in.jsonl" --out "$OUT/human_pos.jsonl" --examples "$OUT/human_ex.jsonl" --example-seconds 20 > "$OUT/human.txt"
+grep -q '"kind":"hexdone"' "$OUT/human_ex.jsonl"
+python3 - "$OUT/human_ex.jsonl" <<'PY'
+import json, sys
+ex = [json.loads(l) for l in open(sys.argv[1]) if '"kind":"hex"' in l]
+assert ex, "no examples"
+for e in ex:
+    assert len(e["o"]) == len(e["p"]) == len(e["t"]) >= 2 and sum(e["t"]) == 1, e
+    assert 0.2 - 1e-9 <= e["w"] <= 2.0 + 1e-9 and e["gap"] >= 0, e
+    assert (e["gap"] <= 0.02) == (abs(e["w"] - 2.0) < 1e-6), e
+print(len(ex), "examples")
+PY
+build/ygoe-cli policy-train "$OUT/human_ex.jsonl" "$OUT/human_ex.jsonl" --out "$OUT/human_policy.json" --report "$OUT/human_pol.json" > /dev/null
+grep -q '"human_validation_examples"' "$OUT/human_pol.json"
 echo "== self-play games cut at the turn limit are counted"
 printf '%s\n' '{"g":"a","z0":1,"fin":1,"arch":[98]}' '{"g":"b","z0":0.5,"fin":0,"arch":[98]}' > "$OUT/games.jsonl"
 python3 tools/ml/turn_cap.py "$OUT/games.jsonl" | grep -q "^turn limit: 1 of 2 games cut"
@@ -266,6 +322,30 @@ YGOE_HIDDEN_DEBUG=1 build/ygoe-cli selfplay examples/decks/angelechy_luna_mardel
 grep -q "hidden: turn 2" "$OUT/hidden.txt" && ! grep -v " 0 bad" "$OUT/hidden.txt" | grep -q "^hidden" || { echo "hidden information failed"; exit 1; }
 build/ygoe-cli nonengine examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk | grep -q "hand trap"
 python3 tools/ml/train.py "$OUT/sp.jsonl" "$OUT/starts.jsonl" --epochs 2 --out "$OUT/net.json" --report "$OUT/net_report.json" > /dev/null
+# card weights (B1): self-play positions carry their cards; the engine computes the same
+# correction as train.py (weights kept even without enough data, for the check)
+grep -q '"c":\[[0-9]' "$OUT/sp.jsonl"
+python3 tools/ml/train.py "$OUT/sp.jsonl" --epochs 2 --card-prior 5 --force-cards --out "$OUT/net_cards.json" > /dev/null
+build/ygoe-cli netcheck "$OUT/net_cards.json" "$OUT/sp.jsonl" > "$OUT/netcheck_cards.txt"
+python3 - "$OUT/net_cards.json" "$OUT/sp.jsonl" "$OUT/netcheck_cards.txt" <<'PY'
+import json, sys
+import numpy as np
+sys.path.insert(0, "tools/ml")
+import train as T
+n = json.load(open(sys.argv[1]))
+assert n.get("cards"), "no card weights"
+net = T.Net([n["layers"][0]["in"]] + [l["out"] for l in n["layers"]], np.random.default_rng(0))
+for i, l in enumerate(n["layers"]):
+    net.W[i] = np.array(l["w"]).reshape(l["out"], l["in"]); net.b[i] = np.array(l["b"])
+net.scale = n["scale"]
+w = {int(i): v for i, v in n["cards"]}
+cpp = [float(x) for x in open(sys.argv[3])]
+for k, line in enumerate(open(sys.argv[2])):
+    d = json.loads(line)
+    x = (np.array([d["f"]]) - np.array(n["mean"])) / np.array(n["std"])
+    c = net.correction(x)[0] + net.scale * sum(w.get(i % T.CARD_DIM, 0) for i in d["c"])
+    assert abs(c - cpp[k]) < 2e-3, (k, c, cpp[k])
+PY
 build/ygoe-cli policy-train "$OUT/sp.pjsonl" --epochs 1 --out "$OUT/policy.json" --report "$OUT/policy_report.json" > /dev/null
 build/ygoe-cli arena examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
   --games 2 --iterations 40 --turns 2 --net "$OUT/net.json" --vs none --policy "$OUT/policy.json" --vs-policy none \

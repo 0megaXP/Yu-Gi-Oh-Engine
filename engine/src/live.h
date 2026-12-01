@@ -111,6 +111,11 @@ public:
 		nets_[player & 1] = std::move(n);
 		net_set_[player & 1] = true;
 	}
+	// A player's evaluator settings (eval_params.h). Unset: the card database's.
+	void set_eval_params(int player, std::shared_ptr<const struct EvalParams> p) {
+		params_[player & 1] = std::move(p);
+		params_set_[player & 1] = true;
+	}
 	// The search budget of a bot decision (0: the level's own). Self-play uses less to play more games.
 	void set_iterations(int n) { iterations_ = n; }
 	// Search threads (0: the default, every core up to 8).
@@ -132,6 +137,25 @@ public:
 	void set_priorities(int player, std::shared_ptr<const CardPriorities> p) { priorities_[player & 1] = std::move(p); }
 
 	const Duel& duel() const { return *duel_; }
+	// The bot's rules on top of its search and plan, each named. A rule that changes the move
+	// counts in rule_counts() and, with YGOE_RULES=1, prints "rule <name>: <from> -> <to>" (the
+	// tests check them by name):
+	//   open-field-attack      Battle Phase, nothing on the other field: the strongest attacker
+	//                          attacks directly (no search)
+	//   later-play-first       a planned Set or Normal Summon waits while the plan's next other
+	//                          play of this Main Phase can be made now
+	//   end-phase-to-battle    ending Main Phase 1 with a monster that can attack: Battle Phase first
+	//   battle-needs-attacker  to the Battle Phase with nothing that can attack: the best other play
+	//   hand-trap-beater       a hand trap summoned to attack: only if clearly better than keeping it
+	//   hand-trap-body         a hand trap summoned for no Synchro/Xyz/Link: kept, or Set for a body
+	//   response-margin        a card used in a chain window only for a clear gain over passing
+	//                          (more for a hand card, a Dominus lock, nothing to answer)
+	//   imitate                a choice players make that the engine doesn't understand yet
+	const std::map<std::string, int>& rule_counts() const { return rule_counts_; }
+	// The engine's valuation of every answer to the current decision: a short search from the
+	// deciding player's view (the other player's hidden cards guessed `guesses` times), no plan,
+	// no other rules. For judging real players' moves (human.h).
+	SearchOutput value_moves(int iterations, double seconds, int guesses);
 	// For saving the duel as a replay: how it was set up (decks in order, hands, seed) and the
 	// answers given so far, hex. state_json() carries the setup once and each new answer once.
 	std::string setup_json() const;
@@ -226,6 +250,10 @@ private:
 	double ne_explore_ = 0;
 	NonEngineHook ne_hook_;
 	int steps_this_turn_ = 0;
+	std::shared_ptr<const struct EvalParams> params_[2];
+	std::map<std::string, int> rule_counts_;
+	void rule(const char* name, const std::string& from, const std::string& to);
+	bool params_set_[2] = {false, false};
 	uint32_t steps_turn_ = 0;
 	DeckKnowledge knowledge_[2];
 	std::shared_ptr<const CardPriorities> priorities_[2];

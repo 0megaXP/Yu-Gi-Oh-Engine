@@ -3,13 +3,15 @@
 whose upload or the follower changed are followed again (following everything again each run grew
 with every game uploaded).
 
-usage: follow_cache.py split <inputs.jsonl> <cache.jsonl.gz> <key> <todo.jsonl> <followed dir> <runner>
+usage: follow_cache.py split <inputs.jsonl> <cache.jsonl.gz> <key> <todo.jsonl> <followed dir> <runner> [examples]
        follow_cache.py update <followed dir> <cache.jsonl.gz>
 
 split: writes the games to follow to todo.jsonl (not in the cache, or uploaded again, or followed
   by another follower: `key`, a hash of the engine code following depends on); runner 1 writes the
   cached games' lines to <followed dir>/cache-pos.jsonl, so they count like games followed tonight.
   Also <followed dir>/follow-key.json: the key and each game's upload hash (for update).
+  `examples` (1): the follow writes the players' moves as policy examples (followall --examples):
+  a cached game without its "hexdone" line (the examples' time ran out) is followed again.
 update (train job, all runners' results in one folder): the new cache, every game in
   follow-key.json with its lines (followed tonight or from the cache).
 """
@@ -42,7 +44,7 @@ def load_cache(path):
     return cache
 
 
-def split(inputs, cache_path, key, todo, followed, runner):
+def split(inputs, cache_path, key, todo, followed, runner, examples="0"):
     cache = load_cache(cache_path)
     hashes = {}
     hit = miss = 0
@@ -58,7 +60,10 @@ def split(inputs, cache_path, key, todo, followed, runner):
                 continue
             hashes[g] = h(line)
             e = cache.get(g)
-            if e and e.get("h") == hashes[g] and e.get("key") == key:
+            # (a game followed without its players' moves judged, past the examples' time budget:
+            # followed again; one with a "hexdone" line has had them)
+            judged = e and (examples != "1" or any('"kind":"hexdone"' in l for l in e["lines"]))
+            if e and e.get("h") == hashes[g] and e.get("key") == key and judged:
                 hit += 1
                 if cached_out:
                     for l in e["lines"]:
@@ -105,7 +110,7 @@ def update(followed, cache_out):
 
 if __name__ == "__main__":
     if sys.argv[1] == "split":
-        split(*sys.argv[2:8])
+        split(*sys.argv[2:9])
     elif sys.argv[1] == "update":
         update(*sys.argv[2:4])
     else:

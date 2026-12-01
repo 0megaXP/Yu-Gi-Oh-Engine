@@ -687,6 +687,7 @@ struct Step {
 
 struct Pos {
 	std::vector<float> f[2];
+	std::vector<uint32_t> c[2];  // card features (Evaluator::card_ids)
 	double raw[2];
 	uint32_t turn;
 	size_t steps;  // history length when taken (dropped when the search backs up before it)
@@ -1054,6 +1055,7 @@ void Follower::take_position(size_t cur) {
 	for(uint8_t me = 0; me < 2; ++me) {
 		auto ev = eval_->evaluate(b, me, nxt);
 		p.f[me] = eval_->features(b, me, nxt, ev.value);
+		p.c[me] = eval_->card_ids(b, me);
 		p.raw[me] = ev.raw;
 	}
 	p.turn = b.turn;
@@ -1588,6 +1590,9 @@ FollowResult Follower::run() {
 					  << ",\"game\":" << json::quote(in_.game) << ",\"src\":\"replay\",\"f\":[";
 					for(size_t i = 0; i < p->f[me].size(); ++i)
 						o << (i ? "," : "") << p->f[me][i];
+					o << "],\"c\":[";
+					for(size_t i = 0; i < p->c[me].size(); ++i)
+						o << (i ? "," : "") << p->c[me][i];
 					o << "]}\n";
 					++res.positions;
 				}

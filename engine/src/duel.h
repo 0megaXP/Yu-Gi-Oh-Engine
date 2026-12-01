@@ -60,6 +60,15 @@ struct DuelSetup {
 	};
 	std::vector<Hidden> hidden;
 	size_t hidden_at = 0;
+	// Cards put on top of a Deck in order before response `at` (a followed real game stacks the
+	// Decks so the recorded draws come: live.h ReplayStep "top"), so replaying a followed game's
+	// responses (a search's root) gives the same draws. Not saved with the setup.
+	struct Top {
+		size_t at = 0;
+		uint8_t player = 0;
+		std::vector<uint32_t> codes;
+	};
+	std::vector<Top> tops;
 };
 
 enum class DecisionType : uint8_t {
@@ -150,6 +159,8 @@ public:
 	bool negated_at(uint8_t con, uint8_t loc, uint32_t seq) const;
 	// An activation that does nothing: an effect of a face-up card whose effects are negated.
 	bool wasted_activation(const Option& o) const;
+	// The lasting-effect hints on player p (as Board::hints, without building the board).
+	const std::vector<uint64_t>& player_hints(int p) const { return player_hints_[p & 1]; }
 	Duel(const CardDB& db, ScriptCache& scripts);
 	~Duel();
 	Duel(const Duel&) = delete;

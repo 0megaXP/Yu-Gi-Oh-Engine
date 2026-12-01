@@ -25,6 +25,9 @@ struct Net {
 	std::vector<std::vector<double>> W;  // [layer][out * in]
 	std::vector<std::vector<double>> b;
 	double scale = 2.0;
+	// The card features' weights (valuenet.h "cards", learned on GitHub): kept as they are, not
+	// trained here (the deck's own learning trains the layers).
+	std::vector<std::pair<uint64_t, double>> cards;
 
 	// The last layer's output for one input row (normalised), and the activations if asked.
 	double forward(const double* x, std::vector<std::vector<double>>* acts) const {
@@ -92,6 +95,9 @@ bool load_net(const std::string& text, Net& net, Normal& norm) {
 		net.sizes.push_back(out);
 	}
 	net.scale = v["scale"].num(2.0);
+	net.cards.clear();
+	for(const auto& e : v["cards"].items())
+		net.cards.emplace_back(static_cast<uint64_t>(e[0].integer(0)), e[1].num(0));
 	for(auto& s : norm.std)
 		if(s < 1e-6)
 			s = 1.0;
@@ -120,7 +126,14 @@ std::string save_net(const Net& net, const Normal& norm, const std::string& id) 
 		list(net.b[l]);
 		o << "}";
 	}
-	o << "],\"scale\":" << net.scale << "}";
+	o << "],\"scale\":" << net.scale;
+	if(!net.cards.empty()) {
+		o << ",\"cards\":[";
+		for(size_t i = 0; i < net.cards.size(); ++i)
+			o << (i ? "," : "") << "[" << net.cards[i].first << "," << net.cards[i].second << "]";
+		o << "]";
+	}
+	o << "}";
 	return o.str();
 }
 

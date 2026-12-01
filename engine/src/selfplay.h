@@ -23,11 +23,16 @@ class PieceGuide;
 class NeTiming;
 
 // One bot's equipment.
+struct EvalParams;
+
 struct Bot {
 	std::shared_ptr<const ValueNet> net;
 	std::shared_ptr<const Policy> policy;
 	std::shared_ptr<const PieceGuide> guide;
 	std::shared_ptr<const NeTiming> timing;  // non-engine timing (nonengine.h)
+	// Evaluator settings (eval_params.h); unless set, the card database's.
+	std::shared_ptr<const EvalParams> params = nullptr;
+	bool params_set = false;
 };
 
 struct PlayConfig {

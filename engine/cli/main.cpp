@@ -23,6 +23,7 @@
 #include "json.h"
 #include "api.h"
 #include "follow.h"
+#include "human.h"
 #include "reach.h"
 #include "trigger.h"
 #include "live.h"
@@ -38,6 +39,9 @@
 
 using namespace ygoe;
 
+namespace ygoe {
+int run_unit(const CardDB& db);
+}
 namespace ygoe {
 int run_bench(const std::string& suite, const std::string& data, const std::string& scripts,
               const std::map<std::string, std::string>& opt);
@@ -341,6 +345,23 @@ int main(int argc, char** argv) {
 		Engine engine(a.get("data", "data"), a.get("scripts", "third_party/CardScripts"));
 		std::ifstream in(a.pos[1]);
 		std::ofstream out(a.get("out", "")), sum(a.get("summary", "/dev/null"));
+		// --examples: also the players' moves as move-policy examples, judged by the engine (human.h)
+		const std::string ex_path = a.get("examples", "");
+		std::ofstream exo;
+		std::unique_ptr<ScriptCache> ex_scripts;
+		HumanExampleConfig hc;
+		hc.game_seconds = std::stod(a.get("example-seconds", "30"));
+		// at most this long on examples in all (seconds); the games after are followed without them,
+		// and a "hexdone" line marks the games that got theirs (follow_cache.py follows the others
+		// again next run)
+		const double ex_budget = std::stod(a.get("example-budget", "1e9"));
+		const auto ex_t0 = std::chrono::steady_clock::now();
+		if(!ex_path.empty()) {
+			exo.open(ex_path);
+			ex_scripts = std::make_unique<ScriptCache>(a.get("scripts", "third_party/CardScripts"));
+		}
+		int examples = 0, judged = 0;
+		double ex_weight = 0;
 		std::string line;
 		int n = 0, done = 0, complete = 0, positions = 0;
 		while(std::getline(in, line)) {
@@ -351,11 +372,23 @@ int main(int argc, char** argv) {
 			if(game.empty() || static_cast<int>(std::hash<std::string>{}(game) % static_cast<size_t>(shards)) != shard - 1)
 				continue;
 			++n;
-			const json::Value r = json::Value::parse(engine.follow_replay(line));
+			std::string request = line;
+			if(ex_scripts && !request.empty() && request[0] == '{')
+				request = "{\"want_replay\":true," + request.substr(1);
+			const json::Value r = json::Value::parse(engine.follow_replay(request));
 			if(!r.is_object() || !r["error"].is_null())
 				continue;
 			++done;
 			out << r["jsonl"].str();
+			if(ex_scripts && r["replay"].is_object() &&
+			   std::chrono::duration<double>(std::chrono::steady_clock::now() - ex_t0).count() < ex_budget) {
+				HumanExampleStats hs;
+				for(const auto& e : human_examples(db, *ex_scripts, r["replay"], game, hc, &hs))
+					exo << e << "\n";
+				exo << "{\"kind\":\"hexdone\",\"game\":" << json::quote(game) << ",\"examples\":" << hs.examples << "}\n";
+				exo.flush();
+				examples += hs.examples, judged += hs.decisions, ex_weight += hs.weight;
+			}
 			positions += static_cast<int>(r["positions"].integer(0));
 			complete += r["complete"].boolean() ? 1 : 0;
 			sum << "{\"kind\":\"follow\",\"game\":" << json::quote(game) << ",\"turns\":" << r["turns"].integer(0)
@@ -366,6 +399,9 @@ int main(int argc, char** argv) {
 			    << ",\"follow_version\":" << r["follow_version"].integer(0) << "}\n";
 		}
 		std::printf("shard %d/%d: %d games, %d followed, %d to the end, %d positions\n", shard, shards, n, done, complete, positions);
+		if(ex_scripts)
+			std::printf("shard %d/%d: %d of the players' moves judged, %d examples (average weight %.2f)\n", shard, shards, judged, examples,
+			            examples ? ex_weight / examples : 0.0);
 		return 0;
 	}
 	if(cmd == "json") {
@@ -753,6 +789,8 @@ int main(int argc, char** argv) {
 		std::printf("%s\n%.1fs\n", r.report_json().c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 		return 0;
 	}
+	if(cmd == "unit")
+		return run_unit(db);  // exact checks on positions built by hand (engine/cli/unit.cpp)
 	if(cmd == "boardreplay") {
 		// A real end board (end_boards.jsonl line, "kind":"board") as a replay with no answers
 		// yet: player 0 to play turn 2 against it (attacks allowed). For `simreplay --bot` tests.

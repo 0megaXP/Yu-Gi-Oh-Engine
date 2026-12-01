@@ -446,6 +446,9 @@ bool Duel::replay(const DuelSetup& setup, const std::vector<std::vector<uint8_t>
 	if(!start(setup, error))
 		return false;
 	auto hide = [&](size_t done) {
+		for(const auto& t : setup.tops)
+			if(t.at == done)
+				set_deck_top(t.player, t.codes);
 		if(done == setup.hidden_at)
 			for(const auto& h : setup.hidden)
 				set_hidden(h);

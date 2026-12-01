@@ -199,6 +199,7 @@ LiveDuel::LiveDuel(const CardDB& db, ScriptCache& scripts, const DuelSetup& setu
 bool LiveDuel::apply_step(const ReplayStep& st) {
 	if(st.top) {
 		duel_->set_deck_top(st.player, st.codes);
+		setup_.tops.push_back({history_.size(), st.player, st.codes});  // (the searches' roots replay it)
 		return true;
 	}
 	const Decision& d = duel_->decision();
@@ -607,22 +608,43 @@ bool LiveDuel::bring_forward(const std::string& label, size_t at) {
 }
 
 namespace {
-bool holds_back(const std::string& l) { return l.rfind("Set ", 0) == 0 || l.rfind("Normal Summon ", 0) == 0; }
+// What a planned step is, from its structured fields (Step::kind). Steps that carry only a label
+// (the puzzle's arrangements: kind Choose, no card) fall back to it.
+bool label_only(const Step& s) { return s.kind == OptKind::Choose && s.code == 0; }
+bool holds_back(const Step& s) {
+	if(label_only(s))
+		return s.label.rfind("Set ", 0) == 0 || s.label.rfind("Normal Summon ", 0) == 0;
+	return s.kind == OptKind::Summon || s.kind == OptKind::MSet || s.kind == OptKind::SSet;
+}
+bool phase_move(const Step& s) {
+	if(label_only(s))
+		return s.label.rfind("Go to ", 0) == 0;
+	return s.kind == OptKind::ToBattle || s.kind == OptKind::ToMain2 || s.kind == OptKind::ToEnd;
+}
+// Not using a card: "Don't respond", "Don't use X", a No.
+bool pass_move(OptKind k) { return k == OptKind::Pass || k == OptKind::No; }
+bool phase_kind(OptKind k) { return k == OptKind::ToBattle || k == OptKind::ToMain2 || k == OptKind::ToEnd; }
+const Option* option_of(const Decision& d, const std::string& label) {
+	for(const auto& o : d.options)
+		if(o.label == label)
+			return &o;
+	return nullptr;
+}
 }  // namespace
 
 int LiveDuel::later_play(const Decision& d, size_t at) const {
 	// When plan_[at] is a Set or a Normal Summon: the option of the plan's next other play of this
 	// Main Phase, if it can be made now; -1 otherwise (or when plan_[at] is neither). A summon the
 	// next play needs (its own effect, a Synchro using it) isn't skipped: that play isn't offered yet.
-	if(at >= plan_.size() || !holds_back(plan_[at].label))
+	if(at >= plan_.size() || !holds_back(plan_[at]))
 		return -1;
 	for(size_t k = at + 1; k < plan_.size(); ++k) {
 		const Step& s = plan_[k];
 		if(s.player != d.player || s.type != DecisionType::Idle)
 			continue;
-		if(s.label.rfind("Go to ", 0) == 0)
+		if(phase_move(s))
 			return -1;
-		if(holds_back(s.label))
+		if(holds_back(s))
 			continue;
 		for(size_t o = 0; o < d.options.size(); ++o)
 			if(d.options[o].label == s.label)
@@ -630,6 +652,29 @@ int LiveDuel::later_play(const Decision& d, size_t at) const {
 		return -1;
 	}
 	return -1;
+}
+
+void LiveDuel::rule(const char* name, const std::string& from, const std::string& to) {
+	++rule_counts_[name];
+	static const bool print = std::getenv("YGOE_RULES") != nullptr;
+	if(print)
+		std::fprintf(stderr, "rule %s: %s -> %s\n", name, from.c_str(), to.c_str());
+}
+
+SearchOutput LiveDuel::value_moves(int iterations, double seconds, int guesses) {
+	const Decision& d = duel_->decision();
+	if(d.options.size() < 2)
+		return {};
+	SearchConfig cfg;
+	cfg.threads = threads_;
+	cfg.iterations = iterations;
+	cfg.seconds = seconds;
+	cfg.horizon_turns = 1;
+	cfg.cancel = &cancel_;
+	cfg.policy = policies_[d.player];
+	eval_->set_value_net(net_set_[d.player] ? nets_[d.player] : db_.value_net());
+	eval_->set_params(params_set_[d.player] ? params_[d.player] : db_.eval_params());
+	return searcher_->run(hidden_roots(d.player, guesses), d.player, cfg);
 }
 
 int LiveDuel::choose(BotLevel level) {
@@ -656,7 +701,7 @@ int LiveDuel::choose(BotLevel level) {
 	// is one imagined game): the plan goes on without them.
 	while(plan_pos_ < plan_.size() && plan_player_ == d.player &&
 	      ((plan_[plan_pos_].player != d.player) ||
-	       (plan_[plan_pos_].type != d.type && (plan_[plan_pos_].label == "Don't respond" || plan_[plan_pos_].minor))))
+	       (plan_[plan_pos_].type != d.type && ((plan_[plan_pos_].kind == OptKind::Pass && plan_[plan_pos_].type == DecisionType::Chain) || plan_[plan_pos_].minor))))
 		++plan_pos_;
 	// A zone the plan's line chose that isn't offered now (other zones are free): the default one.
 	if(plan_pos_ < plan_.size() && plan_player_ == d.player && d.type == DecisionType::Place &&
@@ -673,8 +718,7 @@ int LiveDuel::choose(BotLevel level) {
 	// answers there are that line's random play (it once had a Mulcharmy Fuwalos chained in its
 	// owner's own Standby Phase); using a card is decided with the checks below.
 	bool plan_uses_card = (d.type == DecisionType::Chain || d.type == DecisionType::EffectYesNo) &&
-	                      plan_pos_ < plan_.size() && plan_[plan_pos_].label != "Don't respond" &&
-	                      plan_[plan_pos_].label.rfind("Don't use", 0) != 0;
+	                      plan_pos_ < plan_.size() && !pass_move(plan_[plan_pos_].kind);
 	// (Its own engine cards during its own combo, not answering the opponent, are the plan itself:
 	// followed. Searching again there replaced the planned turn with a fresh, shorter-sighted one.)
 	if(plan_uses_card && d.player == duel_->turn_player() && duel_->chain_last_player() != 1 - d.player)
@@ -692,14 +736,16 @@ int LiveDuel::choose(BotLevel level) {
 				if(d.type == DecisionType::Idle) {
 					int later = later_play(d, plan_pos_);
 					if(later >= 0) {
+						rule("later-play-first", d.options[i].label, d.options[static_cast<size_t>(later)].label);
 						if(!bring_forward(d.options[static_cast<size_t>(later)].label, plan_pos_))
 							plan_.clear(), plan_pos_ = 0;
 						return later;
 					}
 				}
-				if(d.options[i].label == "Go to End Phase") {
+				if(d.options[i].kind == OptKind::ToEnd) {
 					const int b = battle_instead(d);
 					if(b >= 0) {
+						rule("end-phase-to-battle", d.options[i].label, d.options[static_cast<size_t>(b)].label);
 						plan_.clear(), plan_pos_ = 0;
 						return b;
 					}
@@ -723,9 +769,7 @@ int LiveDuel::choose(BotLevel level) {
 		// a hand trap stays in the hand: summoning it face-up (0 ATK) less likely than Setting it
 		for(size_t i = 0; i < w.size(); ++i) {
 			const Option& o = d.options[i];
-			if((o.kind == OptKind::Summon || o.kind == OptKind::MSet) && o.code && eval_->role(d.player, o.code).hand_trap &&
-			   !eval_->effect_locked(duel_->board(), d.player, o.code, LOCATION_HAND))
-				w[i] *= o.kind == OptKind::Summon ? 0.01 : 0.1;
+			w[i] *= hand_trap_summon_factor(*eval_, *duel_, d, o);
 		}
 		std::discrete_distribution<size_t> pick(w.begin(), w.end());
 		return static_cast<int>(pick(rng_));
@@ -752,6 +796,7 @@ int LiveDuel::choose(BotLevel level) {
 					best = static_cast<int>(i), best_atk = atk;
 			}
 			if(best >= 0 && best_atk > 0) {
+				rule("open-field-attack", "(no search)", d.options[static_cast<size_t>(best)].label);
 				plan_.clear(), plan_pos_ = 0;
 				return best;
 			}
@@ -783,6 +828,7 @@ int LiveDuel::choose(BotLevel level) {
 		cfg.iterations *= 2;
 	// This bot's value network (players can have different ones, to compare them).
 	eval_->set_value_net(net_set_[d.player] ? nets_[d.player] : db_.value_net());
+	eval_->set_params(params_set_[d.player] ? params_[d.player] : db_.eval_params());
 	cfg.horizon_turns = 1;
 	cfg.cancel = &cancel_;
 	cfg.guide = guides_[d.player];
@@ -807,7 +853,7 @@ int LiveDuel::choose(BotLevel level) {
 		// noisy here, it depends on random opponent play) and use it only for a clear gain.
 		const MoveStats* pass = nullptr;
 		for(const auto& m : out.moves)
-			if(m.label == "Don't respond" || m.label.rfind("Don't use", 0) == 0)
+			if(const Option* o = option_of(d, m.label); o && pass_move(o->kind))
 				pass = &m;
 		int most = out.moves.front().visits;
 		const MoveStats* use = nullptr;
@@ -1083,6 +1129,8 @@ int LiveDuel::choose(BotLevel level) {
 		pick = pass;
 		if(used)
 			pick = use ? use : &out.moves.front();
+		if(pick == pass && use && use->mean > (pass ? pass->mean : -1))
+			rule("response-margin", use->label, pass ? pass->label : "(pass)");
 	} else {
 		int most = out.moves.front().visits;
 		double best_score = -1;
@@ -1108,6 +1156,8 @@ int LiveDuel::choose(BotLevel level) {
 				for(const auto& im : imitate_[d.player])
 					wanted |= code && im.choose == code && (im.action == ctx1 || im.action == ctx2);
 				if(wanted && m.visits > 0 && m.mean >= pick->mean - 0.05) {
+					if(&m != pick)
+						rule("imitate", pick->label, m.label);
 					pick = &m;
 					break;
 				}
@@ -1290,7 +1340,7 @@ int LiveDuel::choose(BotLevel level) {
 					cands.push_back({"a winning line", lethal});
 				// (not when it just ends the turn: a line that does nothing has nothing for the
 				// opponent to answer, so it scores as if it lost nothing)
-				if(searched.responses != t.responses && first_action(searched, d.player).rfind("Go to End Phase", 0) != 0)
+				if(searched.responses != t.responses && !ends_turn(searched, d.player))
 					cands.push_back({"the search's line", searched});
 				size_t pick_c = 0;
 				for(size_t i = 0; i < cands.size(); ++i) {
@@ -1363,6 +1413,7 @@ int LiveDuel::choose(BotLevel level) {
 				best_score = score(m), other = m.label;
 		}
 		if(!other.empty() && best_score >= want_score - 0.02) {
+			rule("hand-trap-beater", want, other);
 			if(std::getenv("YGOE_BOT_DEBUG"))
 				std::fprintf(stderr, "   hand trap: %s instead of %s (attacking %.3f, in hand %.3f)\n", other.c_str(), want.c_str(), want_score, best_score);
 			want = other;
@@ -1374,13 +1425,10 @@ int LiveDuel::choose(BotLevel level) {
 		const int most = out.moves.front().visits;
 		auto score = [](const MoveStats& m) { return 0.4 * m.mean + 0.6 * m.best.front().reward; };
 		double want_score = -1, best_score = -1, set_score = -1;
-		std::string other, card;
+		std::string other, set_label;
+		const Option* wo = option_of(d, want);
 		for(const auto& o : d.options)
-			if(o.label == want)
-				card = db_.name(o.code);
-		std::string set_label;
-		for(const auto& o : d.options)
-			if(o.kind == OptKind::MSet && o.label == "Set " + card)
+			if(wo && o.kind == OptKind::MSet && o.code == wo->code && o.loc == wo->loc)
 				set_label = o.label;
 		for(const auto& m : out.moves) {
 			if(m.best.empty())
@@ -1406,6 +1454,7 @@ int LiveDuel::choose(BotLevel level) {
 		else
 			pick = other;
 		if(!pick.empty() && pick != want) {
+			rule("hand-trap-body", want, pick);
 			if(std::getenv("YGOE_BOT_DEBUG"))
 				std::fprintf(stderr, "   hand trap: %s instead of %s (field %.3f, hand %.3f)\n", pick.c_str(), want.c_str(), body, best_score);
 			want = pick;
@@ -1416,26 +1465,30 @@ int LiveDuel::choose(BotLevel level) {
 	// Phases. Ending Main Phase 1 with a monster that can attack: to the Battle Phase first (see
 	// battle_instead). Going to battle with nothing that can attack only skips the rest of Main
 	// Phase 1: the best other play instead.
-	if(d.type == DecisionType::Idle && want == "Go to End Phase") {
+	const Option* want_opt = option_of(d, want);
+	if(d.type == DecisionType::Idle && want_opt && want_opt->kind == OptKind::ToEnd) {
 		const int b = battle_instead(d);
 		if(b >= 0) {
+			rule("end-phase-to-battle", want, d.options[static_cast<size_t>(b)].label);
 			want = d.options[static_cast<size_t>(b)].label;
 			plan_.clear(), plan_pos_ = 0;
 		}
 	} else if(d.type == DecisionType::Idle && d.player == duel_->turn_player() && duel_->phase() == PHASE_MAIN1 &&
-	          want == "Go to Battle Phase") {
+	          want_opt && want_opt->kind == OptKind::ToBattle) {
 		bool attacker = false;
 		for(const auto& c : duel_->board().mzone[d.player])
 			attacker = attacker || (c.code && (c.pos & POS_FACEUP_ATTACK));
 		const int most = out.moves.front().visits;
 		const MoveStats* other = nullptr;
 		for(const auto& m : out.moves) {
-			if(attacker || m.visits < std::max(4, most / 10) || m.label.rfind("Go to ", 0) == 0)
+			const Option* mo = option_of(d, m.label);
+			if(attacker || m.visits < std::max(4, most / 10) || (mo && phase_kind(mo->kind)))
 				continue;
 			if(!other || m.mean > other->mean)
 				other = &m;
 		}
 		if(other) {
+			rule("battle-needs-attacker", want, other->label);
 			want = other->label;
 			plan_.clear(), plan_pos_ = 0;
 		}
@@ -1453,38 +1506,28 @@ int LiveDuel::summon_use(const Decision& d, const std::string& label, const std:
 	// or as a beater that attacks (Skull Meister's 1700: the search weighs the damage against keeping
 	// it). Its own effect from the field (Ghost Ogre) doesn't count: from the hand it does the same,
 	// hidden; and a body (a blocker, a tribute) is better Set: 1800 DEF face-down, tributed the same.
-	if(label.rfind("Normal Summon ", 0) != 0)
+	const Option* o = option_of(d, label);
+	if(!o || o->kind != OptKind::Summon || !o->code)
 		return kSummonFine;
-	uint32_t code = 0;
-	for(const auto& o : d.options)
-		if(o.label == label)
-			code = o.code;
-	if(!code || !eval_->role(d.player, code).hand_trap)
-		return kSummonFine;
-	// its effect locked (a Dominus from the hand on its Attribute, or on the hand): just a monster
-	if(eval_->effect_locked(duel_->board(), d.player, code, LOCATION_HAND))
-		return kSummonFine;
+	const uint32_t code = o->code;
+	if(!eval_->usable_hand_trap(duel_->board(), d.player, code, LOCATION_HAND))
+		return kSummonFine;  // not a hand trap, or its effect locked (a Dominus): just a monster
 	const CardInfo* info = db_.get(code);
-	const std::string attack = "Attack with " + db_.name(code);
-	const std::string mine = db_.name(code) + " (Monster Zone)";
-	std::string context;  // the player's last play: what a selection of its monsters is for
 	bool attacks = false;
+	bool extra = false;  // the player's last play was a Special Summon from the Extra Deck
 	for(size_t k = from; k < line.size(); ++k) {
 		const Step& s = line[k];
 		if(s.player != d.player)
 			continue;
-		if(s.type == DecisionType::Idle || (s.type == DecisionType::Chain && s.label != "Don't respond")) {
-			context = s.label;
+		if(s.type == DecisionType::Idle || s.type == DecisionType::Chain) {
+			extra = s.kind == OptKind::SpSummon && (s.loc & LOCATION_EXTRA);
 			continue;
 		}
-		if(s.type == DecisionType::Battle && s.label.rfind(attack, 0) == 0 && info && info->atk > 0)
+		if(s.kind == OptKind::Attack && s.code == code && info && info->atk > 0)
 			attacks = true;
-		if(s.label != mine)
-			continue;
-		const bool extra = context.rfind("Special Summon ", 0) == 0 && context.find("from Extra Deck") != std::string::npos;
-		if(extra || context.find("Synchro Summon") != std::string::npos || context.find("Xyz Summon") != std::string::npos ||
-		   context.find("Link Summon") != std::string::npos)
-			return kSummonFine;  // material for an Extra Deck summon
+		const bool picked = std::find(s.picks.begin(), s.picks.end(), code) != s.picks.end();
+		if(picked && (face_up_material_hint(s.hint) || extra))
+			return kSummonFine;  // material for a Synchro, Xyz or Link Summon
 	}
 	return attacks ? kSummonBeater : kSummonUnused;
 }
@@ -1494,12 +1537,8 @@ bool LiveDuel::unused_summon(const Decision& d, const std::string& label, const 
 }
 
 bool LiveDuel::hand_trap_set(const Decision& d, const std::string& label) const {
-	if(label.rfind("Set ", 0) != 0)
-		return false;
-	for(const auto& o : d.options)
-		if(o.label == label && o.kind == OptKind::MSet && o.code)
-			return eval_->role(d.player, o.code).hand_trap && !eval_->effect_locked(duel_->board(), d.player, o.code, LOCATION_HAND);
-	return false;
+	const Option* o = option_of(d, label);
+	return o && o->kind == OptKind::MSet && o->code && eval_->usable_hand_trap(duel_->board(), d.player, o->code, LOCATION_HAND);
 }
 
 bool LiveDuel::lasting_target(uint8_t p) const {

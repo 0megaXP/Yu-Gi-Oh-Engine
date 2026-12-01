@@ -61,6 +61,10 @@ Game play_game(const CardDB& db, ScriptCache& scripts, const Deck& d0, const Dec
 	live.set_guide(1, b1.guide);
 	live.set_nonengine_timing(0, b0.timing);
 	live.set_nonengine_timing(1, b1.timing);
+	if(b0.params_set)
+		live.set_eval_params(0, b0.params);
+	if(b1.params_set)
+		live.set_eval_params(1, b1.params);
 	if(pc.ne_hook)
 		live.set_nonengine_exploration(pc.ne_explore, pc.ne_hook);
 	if(pc.explore > 0)

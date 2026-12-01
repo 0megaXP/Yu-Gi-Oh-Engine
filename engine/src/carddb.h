@@ -85,6 +85,9 @@ public:
 	void set_nonengine_timing(std::shared_ptr<const class NeTiming> t) { ne_timing_ = std::move(t); }
 	std::shared_ptr<const class NeValues> nonengine_values() const { return ne_values_; }
 	void set_nonengine_values(std::shared_ptr<const class NeValues> v) { ne_values_ = std::move(v); }
+	// Evaluator settings kept by the arena (eval_params.h): data/eval_params.json. Null if none.
+	std::shared_ptr<const struct EvalParams> eval_params() const { return eval_params_; }
+	void set_eval_params(std::shared_ptr<const struct EvalParams> p) { eval_params_ = std::move(p); }
 	const std::unordered_map<uint32_t, CardInfo>& all() const { return cards_; }
 	// The decks a player can meet, for guessing the opponent's (guess.h): data/deck_library.json.
 	// Null if none: then the bots' searches draw the opponent's unseen cards from their real list.
@@ -106,6 +109,7 @@ private:
 	std::shared_ptr<const class Policy> policy_;
 	std::shared_ptr<const class NeTiming> ne_timing_;
 	std::shared_ptr<const class NeValues> ne_values_;
+	std::shared_ptr<const struct EvalParams> eval_params_;
 	std::shared_ptr<const class DeckLibrary> deck_library_;
 };
 

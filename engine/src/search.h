@@ -36,7 +36,48 @@ struct Step {
 	// An activation answering the other player's chain link: interaction, not part of the
 	// player's own combo (describe() marks it "Answer: ").
 	bool answer = false;
+	// What the move is, for rules that need it (the label is for display): the option's kind,
+	// card and where it was, the decision's hint (HINTMSG_*: a selection of Synchro / Xyz / Link
+	// material says so) and, for a selection, the cards picked.
+	OptKind kind = OptKind::Choose;
+	uint32_t code = 0;
+	uint8_t loc = 0;
+	uint64_t hint = 0;
+	std::vector<uint32_t> picks;
 };
+
+// How much likelier a hand trap's Normal Summon / Set is than other moves in playouts and the
+// Easy bot: a usable hand trap stays in the hand (summoned face-up x0.01, Set x0.1); a locked one,
+// or any other card, x1.
+double hand_trap_summon_factor(const Evaluator& ev, const Duel& d, const Decision& dec, const Option& o);
+
+// The step for option `o` of decision `dec`.
+Step make_step(const Decision& dec, const Option& o, bool answer = false);
+
+// What a step is, from its fields. A step that carries only a label (rebuilt from text: the
+// puzzle's arrangements, library lines) falls back to the label's wording.
+inline bool step_label_only(const Step& s) { return s.kind == OptKind::Choose && s.code == 0 && s.picks.empty(); }
+bool is_pass_label(const std::string& l);
+// Not using anything: "Don't respond", "Don't use X", a No, "Done selecting", "Cancel".
+inline bool step_pass(const Step& s) {
+	return step_label_only(s) ? is_pass_label(s.label) : (s.kind == OptKind::Pass || s.kind == OptKind::No);
+}
+// The step is option kind `k` (or, label only, starts with `prefix`).
+inline bool step_is(const Step& s, OptKind k, const char* prefix) {
+	return step_label_only(s) ? s.label.rfind(prefix, 0) == 0 : s.kind == k;
+}
+inline bool step_phase(const Step& s) {
+	return step_is(s, OptKind::ToBattle, "Go to ") || step_is(s, OptKind::ToMain2, "Go to ") || step_is(s, OptKind::ToEnd, "Go to ");
+}
+inline bool step_set(const Step& s) { return step_is(s, OptKind::MSet, "Set ") || step_is(s, OptKind::SSet, "Set "); }
+
+// HINTMSG_* ids of the rules core's selections (CardScripts constant.lua).
+constexpr uint64_t kHintFusionMaterial = 511, kHintSynchroMaterial = 512, kHintXyzMaterial = 513, kHintLinkMaterial = 533;
+// A selection of material that has to be face-up on the field (Synchro, Xyz, Link).
+inline bool face_up_material_hint(uint64_t hint) {
+	const uint64_t h = hint & 0xffffffffu;
+	return h == kHintSynchroMaterial || h == kHintXyzMaterial || h == kHintLinkMaterial;
+}
 
 struct Trajectory {
 	size_t root = 0;                          // index into the RootState list
@@ -189,5 +230,7 @@ std::vector<std::string> describe(const Trajectory& t, uint8_t player, bool incl
                                   const std::string& other_prefix = "Opp: ");
 // The first non-trivial action `player` takes in a trajectory ("Pass" if none).
 std::string first_action(const Trajectory& t, uint8_t player);
+// The player's first action in the line ends the turn (or the line has none).
+bool ends_turn(const Trajectory& t, uint8_t player);
 
 }  // namespace ygoe

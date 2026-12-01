@@ -37,8 +37,21 @@ public:
 	// (yours first) and 4 about the turn. `value` are the hand-written values of both players.
 	static constexpr size_t kFeatures = 48;
 	std::vector<float> features(const Board& b, uint8_t me, uint8_t next, const double value[2]) const;
+	// The value network's card features (B1, valuenet.h): every card of the position by whose it
+	// is (me / the other player), where it is (hand, face-up or face-down monster, face-up or
+	// face-down Spell/Trap, GY, banished) and its card, once alone and once with the archetype of
+	// the deck it faces: ids in [0, kCardFeatureDim). A card in two features: one learned for every
+	// matchup, one for this matchup. Also, for the next turn: each monster in the hand that needs
+	// tributes, ready or waiting for them, by its ATK.
+	static constexpr uint32_t kCardFeatureDim = 1u << 18;
+	std::vector<uint32_t> card_ids(const Board& b, uint8_t me) const;
 	// The learned correction (default: the CardDB's network, if any). Null: none.
 	void set_value_net(std::shared_ptr<const class ValueNet> n) { net_ = std::move(n); }
+	// Settings kept by the arena (eval_params.h); default: the card database's.
+	void set_params(std::shared_ptr<const struct EvalParams> p) { params_ = std::move(p); }
+	// The measured matchup value of a hand trap in p's hand (data/nonengine_values.json, weighted by
+	// its games), before EvalParams::hand_trap_prior: 0 when not measured.
+	double measured_hand_trap(uint8_t p, uint32_t code) const;
 	const std::shared_ptr<const class ValueNet>& value_net() const { return net_; }
 	// Replaces what a side is assumed to rely on (e.g. generic_profile() for deck-neutral scores).
 	void set_profile(uint8_t p, const DeckProfile& prof) { profile_[p] = prof; }
@@ -47,10 +60,23 @@ public:
 	// p (a Dominus from the hand: its Attribute, or the hand/GY/banishment). A hand trap locked like
 	// that is just a monster.
 	bool effect_locked(const Board& b, uint8_t p, uint32_t code, uint32_t loc) const;
+	bool effect_locked(const std::vector<uint64_t>& hints, uint32_t code, uint32_t loc) const;
+	// THE check of "a hand trap that can still be used from `loc`" (hand trap by role, effect not
+	// locked): the evaluator, the search's move weights, the playouts and the Easy bot all ask
+	// this, so a locked hand trap is a plain monster everywhere.
+	bool usable_hand_trap(const Board& b, uint8_t p, uint32_t code, uint32_t loc) const {
+		return usable_hand_trap(b.hints[p & 1], p, code, loc);
+	}
+	bool usable_hand_trap(const std::vector<uint64_t>& hints, uint8_t p, uint32_t code, uint32_t loc) const {
+		return code && role(p, code).hand_trap && !effect_locked(hints, code, loc);
+	}
 	// A grind deck (LiveDuel::set_guide): from turn 2 on, each card it has (hand and field) is worth `w` more.
 	void set_grind(uint8_t p, double w) { grind_[p & 1] = w; }
 
 private:
+	std::shared_ptr<const struct EvalParams> params_;
+	uint16_t arch_[2] = {0, 0};  // the decks' archetypes (nonengine.h archetype_key)
+	std::unordered_map<uint32_t, double> ht_measured_[2];  // script id -> measured delta x confidence
 	const CardDB& db_;
 	DeckProfile profile_[2];
 	std::vector<uint16_t> sets_[2];

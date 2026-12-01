@@ -591,7 +591,7 @@ private:
 	bool take(Duel& d, Node& n, size_t pick) {
 		const Decision& dec = d.decision();
 		auto resp = dec.options[pick].response;
-		Step s{dec.player, dec.type, dec.options[pick].label, dec.minor};
+		Step s = make_step(dec, dec.options[pick]);
 		const Option& op = dec.options[pick];
 		const bool activation = op.code && (op.kind == OptKind::Activate || (op.kind == OptKind::Yes && dec.type == DecisionType::EffectYesNo));
 		const uint32_t code = op.code;

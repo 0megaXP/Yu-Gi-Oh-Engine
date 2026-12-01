@@ -1,6 +1,7 @@
 #include <cctype>
 #include <mutex>
 #include "carddb.h"
+#include "eval_params.h"
 #include "valuenet.h"
 #include "policy.h"
 #include "nonengine.h"
@@ -195,6 +196,13 @@ bool CardDB::load(const std::string& dir, std::string* error) {
 		auto v = std::make_shared<NeValues>();
 		if(v->parse(ss.str()))
 			ne_values_ = v;
+	}
+	if(std::ifstream pf{dir + "/eval_params.json"}) {
+		std::stringstream ss;
+		ss << pf.rdbuf();
+		auto e = std::make_shared<EvalParams>();
+		if(e->parse(ss.str()))
+			eval_params_ = e;
 	}
 	if(std::ifstream lf{dir + "/deck_library.json"}) {
 		std::stringstream ss;

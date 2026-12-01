@@ -127,6 +127,7 @@ bool parse_example(const std::string& line, PolicyExample& e, std::string& game)
 	if(e.options.size() < 2 || e.prior.size() != e.options.size() || e.target.size() != e.options.size())
 		return false;
 	e.chosen = static_cast<int>(std::max_element(e.target.begin(), e.target.end()) - e.target.begin());
+	e.weight = static_cast<float>(v["w"].num(1));
 	game = v["g"].str();
 	return true;
 }
@@ -173,6 +174,7 @@ public:
 			std::vector<float> f;
 			double raw;
 			uint8_t me;
+			std::vector<uint32_t> c;
 		};
 		std::vector<P> pos;
 		std::vector<std::string> ex;
@@ -190,7 +192,7 @@ public:
 			const uint8_t next = static_cast<uint8_t>(1 - b.turn_player);
 			for(uint8_t me = 0; me < 2; ++me) {
 				auto ev = base.evaluate(b, me, next);
-				pos.push_back({base.features(b, me, next, ev.value), ev.raw, me});
+				pos.push_back({base.features(b, me, next, ev.value), ev.raw, me, base.card_ids(b, me)});
 			}
 		};
 		LiveDuel::SearchHook hook = [&](const Decision& d, const SearchOutput& so) {
@@ -241,6 +243,9 @@ public:
 				    << ",\"me\":" << int(p.me) << ",\"i\":" << idx[p.me]++ << ",\"game\":" << json::quote(gid) << ",\"f\":[";
 				for(size_t i = 0; i < p.f.size(); ++i)
 					out << (i ? "," : "") << p.f[i];
+				out << "],\"c\":[";
+				for(size_t i = 0; i < p.c.size(); ++i)
+					out << (i ? "," : "") << p.c[i];
 				out << "]}\n";
 			}
 		}

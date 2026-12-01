@@ -61,7 +61,9 @@ add_library(ygoe STATIC
   engine/src/combo.cpp
   engine/src/pieces.cpp
   engine/src/explain.cpp
-  engine/src/api.cpp)
+  engine/src/api.cpp
+  engine/src/human.cpp
+  engine/src/eval_params.cpp)
 target_include_directories(ygoe PUBLIC engine/src)
 target_link_libraries(ygoe PUBLIC ocgcore)
 target_compile_options(ygoe PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -79,7 +81,7 @@ option(YGOE_BUILD_CLI "Build the ygoe-cli command-line tool" ${_cli_default})
 option(YGOE_BUILD_JNI "Build libygoe_jni for the Android/Kotlin module" ${_jni_default})
 
 if(YGOE_BUILD_CLI)
-  add_executable(ygoe-cli engine/cli/main.cpp engine/cli/bench.cpp engine/cli/ml.cpp)
+  add_executable(ygoe-cli engine/cli/main.cpp engine/cli/bench.cpp engine/cli/ml.cpp engine/cli/unit.cpp)
   target_link_libraries(ygoe-cli PRIVATE ygoe)
 endif()
 

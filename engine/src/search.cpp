@@ -23,6 +23,29 @@
 
 namespace ygoe {
 
+double hand_trap_summon_factor(const Evaluator& ev, const Duel& d, const Decision& dec, const Option& o) {
+	if((o.kind != OptKind::Summon && o.kind != OptKind::MSet) || !ev.usable_hand_trap(d.player_hints(dec.player), dec.player, o.code, LOCATION_HAND))
+		return 1.0;
+	return o.kind == OptKind::Summon ? 0.01 : 0.1;
+}
+
+Step make_step(const Decision& dec, const Option& o, bool answer) {
+	Step s;
+	s.player = dec.player;
+	s.type = dec.type;
+	s.label = o.label;
+	s.minor = dec.minor;
+	s.answer = answer;
+	s.kind = o.kind;
+	s.code = o.code;
+	s.loc = o.loc;
+	s.hint = dec.hint;
+	s.picks = o.codes;
+	if(s.picks.empty() && o.code && (o.kind == OptKind::Select || o.kind == OptKind::Choose))
+		s.picks.push_back(o.code);
+	return s;
+}
+
 namespace {
 // Search workers get a large stack: card scripts can nest deeply (long chains, effects that
 // summon or move cards that trigger more effects). std::thread can't set the size, and Windows
@@ -314,12 +337,12 @@ Searcher::Searcher(const CardDB& db, ScriptCache& scripts, const Evaluator& eval
 bool Searcher::defer_sets(const RootState& root, Trajectory& t, uint8_t player, int horizon_turns) {
 	auto is_set = [&](size_t i) {
 		const Step& s = t.steps[i];
-		return s.player == player && s.type == DecisionType::Idle && s.label.rfind("Set ", 0) == 0;
+		return s.player == player && s.type == DecisionType::Idle && step_set(s);
 	};
 	auto is_phase_end = [&](size_t i) {
 		const Step& s = t.steps[i];
 		return s.player == player && s.type == DecisionType::Idle &&
-		       (s.label == "Go to End Phase" || s.label == "Go to Battle Phase");
+		       (step_is(s, OptKind::ToEnd, "Go to End Phase") || step_is(s, OptKind::ToBattle, "Go to Battle Phase"));
 	};
 	// A Battle Phase that only passes straight to Main Phase 2 (no attack, no effect) is a
 	// detour: drop it so the turn reads Main Phase 1 → plays → end.
@@ -327,16 +350,16 @@ bool Searcher::defer_sets(const RootState& root, Trajectory& t, uint8_t player, 
 	bool dropped = false;
 	for(size_t i = 0; i < t.steps.size(); ++i) {
 		const Step& s = t.steps[i];
-		if(s.player != player || s.type != DecisionType::Idle || s.label != "Go to Battle Phase")
+		if(s.player != player || s.type != DecisionType::Idle || !step_is(s, OptKind::ToBattle, "Go to Battle Phase"))
 			continue;
 		size_t j = i + 1;
 		bool idle = true;
 		while(j < t.steps.size() && !(t.steps[j].player == player && t.steps[j].type == DecisionType::Battle)) {
-			if(t.steps[j].type == DecisionType::Idle || (t.steps[j].label != "Don't respond" && !t.steps[j].minor))
+			if(t.steps[j].type == DecisionType::Idle || (!step_pass(t.steps[j]) && !t.steps[j].minor))
 				idle = false;
 			++j;
 		}
-		if(!idle || j >= t.steps.size() || t.steps[j].label != "Go to Main Phase 2")
+		if(!idle || j >= t.steps.size() || !step_is(t.steps[j], OptKind::ToMain2, "Go to Main Phase 2"))
 			continue;
 		// Whatever followed in Main Phase 2 now happens in Main Phase 1; anything after
 		// that (End Phase) is unchanged.
@@ -437,9 +460,9 @@ bool Searcher::defer_summons(const RootState& root, Trajectory& t, uint8_t playe
 		const Step& s = x.steps[i];
 		if(!idle_mine(x, i))
 			return false;
-		if(s.label.rfind("Normal Summon ", 0) == 0)
+		if(step_is(s, OptKind::Summon, "Normal Summon "))
 			return true;
-		return s.label.rfind("Set ", 0) == 0 && i + 1 < x.steps.size() && x.steps[i + 1].type == DecisionType::Position;
+		return step_is(s, OptKind::MSet, "Set ") && i + 1 < x.steps.size() && x.steps[i + 1].type == DecisionType::Position;
 	};
 	bool changed = false;
 	int tries = 0;
@@ -457,7 +480,7 @@ bool Searcher::defer_summons(const RootState& root, Trajectory& t, uint8_t playe
 			if(!idle_mine(t, k))
 				continue;
 			spots.push_back(k);
-			if(t.steps[k].label.rfind("Go to ", 0) == 0)
+			if(step_phase(t.steps[k]))
 				break;
 		}
 		if(spots.size() < 2)
@@ -493,11 +516,12 @@ bool answering(const Duel& d, const Decision& dec, const Option& o) {
 	       d.chain_last_owner() >= 0 && d.chain_last_owner() != dec.player;
 }
 
+}  // namespace
+
 bool is_pass_label(const std::string& l) {
 	return l == "Don't respond" || l.rfind("Don't use", 0) == 0 || l.rfind("No:", 0) == 0 || l == "Done selecting" ||
 	       l == "Cancel";
 }
-}  // namespace
 
 bool Searcher::drop_idle_summons(const RootState& root, Trajectory& t, uint8_t player, int horizon_turns) {
 	bool changed = false;
@@ -505,8 +529,8 @@ bool Searcher::drop_idle_summons(const RootState& root, Trajectory& t, uint8_t p
 		const Step& s = t.steps[i];
 		if(s.player != player || s.type != DecisionType::Idle)
 			continue;
-		bool summon = s.label.rfind("Normal Summon ", 0) == 0;
-		bool mset = s.label.rfind("Set ", 0) == 0 && i + 1 < t.steps.size() && t.steps[i + 1].type == DecisionType::Position;
+		bool summon = step_is(s, OptKind::Summon, "Normal Summon ");
+		bool mset = step_is(s, OptKind::MSet, "Set ") && i + 1 < t.steps.size() && t.steps[i + 1].type == DecisionType::Position;
 		if(!summon && !mset)
 			continue;
 		// The step plus everything up to the player's next Main Phase action.
@@ -514,7 +538,7 @@ bool Searcher::drop_idle_summons(const RootState& root, Trajectory& t, uint8_t p
 		bool quiet = true;  // nothing but zone/position choices and passes follow
 		while(j < t.steps.size() && t.steps[j].type != DecisionType::Idle) {
 			if(!t.steps[j].minor && t.steps[j].type != DecisionType::Position && t.steps[j].type != DecisionType::Place &&
-			   t.steps[j].label != "Don't respond")
+			   !step_pass(t.steps[j]))
 				quiet = false;
 			++j;
 		}
@@ -545,15 +569,15 @@ bool Searcher::drop_idle_responses(const RootState& root, Trajectory& t, uint8_t
 	int tries = 0;
 	for(size_t i = 0; i < t.steps.size() && tries < 8; ++i) {
 		const Step& s = t.steps[i];
-		if(s.player != player || s.minor || is_pass_label(s.label))
+		if(s.player != player || s.minor || step_pass(s))
 			continue;
-		if(s.type != DecisionType::Chain && !(s.type == DecisionType::EffectYesNo && s.label.rfind("Use ", 0) == 0))
+		if(s.type != DecisionType::Chain && !(s.type == DecisionType::EffectYesNo && step_is(s, OptKind::Yes, "Use ")))
 			continue;
 		// The activation and its choices, up to this player's next action.
 		size_t j = i + 1;
 		while(j < t.steps.size()) {
 			const Step& n = t.steps[j];
-			if(n.player == player && !n.minor && !is_pass_label(n.label) &&
+			if(n.player == player && !n.minor && !step_pass(n) &&
 			   (n.type == DecisionType::Idle || n.type == DecisionType::Chain || n.type == DecisionType::Battle ||
 			    n.type == DecisionType::EffectYesNo))
 				break;
@@ -563,7 +587,8 @@ bool Searcher::drop_idle_responses(const RootState& root, Trajectory& t, uint8_t
 		}
 		++tries;
 		Trajectory candidate = t;
-		Step decline{player, s.type, "__decline__", false};
+		Step decline;
+		decline.player = player, decline.type = s.type, decline.label = "__decline__";
 		candidate.steps.erase(candidate.steps.begin() + static_cast<long>(i), candidate.steps.begin() + static_cast<long>(j));
 		candidate.steps.insert(candidate.steps.begin() + static_cast<long>(i), decline);
 		if(replay_labels(root, candidate, player, horizon_turns, t.reward - 0.005, true)) {
@@ -620,7 +645,7 @@ bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t playe
 	auto take = [&](size_t pick) {
 		const Decision& dec = d.decision();
 		auto resp = dec.options[pick].response;
-		Step done{dec.player, dec.type, dec.options[pick].label, dec.minor, answering(d, dec, dec.options[pick])};
+		Step done = make_step(dec, dec.options[pick], answering(d, dec, dec.options[pick]));
 		if(!d.respond(resp))
 			return false;
 		out.responses.push_back(std::move(resp));
@@ -692,7 +717,7 @@ bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t playe
 			return false;
 		}
 		auto resp = dec.options[pick].response;
-		Step done{dec.player, dec.type, dec.options[pick].label, dec.minor, answering(d, dec, dec.options[pick])};
+		Step done = make_step(dec, dec.options[pick], answering(d, dec, dec.options[pick]));
 		if(!d.respond(resp))
 			return false;
 		out.responses.push_back(std::move(resp));
@@ -828,8 +853,7 @@ SearchOutput Searcher::run(const std::vector<RootState>& roots, uint8_t me, cons
 			// what a cost, discard, material or removal sets off (trigger.h): own triggers first,
 			// the other player's last, GY effects kept out of the banishment
 			w *= selection_factor(db_, dd, o);
-			if((o.kind == OptKind::Summon || o.kind == OptKind::MSet) && eval_.role(dd.player, o.code).hand_trap)
-				w *= o.kind == OptKind::Summon ? 0.01 : 0.1;  // (a face-up 0 ATK body: no likelier than a Set one)
+			w *= hand_trap_summon_factor(eval_, duel, dd, o);  // (a face-up 0 ATK body: no likelier than a Set one)
 			// The other player answering an open window (a phase change, nothing on the chain)
 			// mostly throws a card away; a random opponent doing it often makes passing the turn
 			// look good ("they'll waste their hand trap and I continue").
@@ -905,7 +929,7 @@ SearchOutput Searcher::run(const std::vector<RootState>& roots, uint8_t me, cons
 					size_t blocked = 0;
 					for(size_t i = 0; i < dec.options.size(); ++i) {
 						const Option& o = dec.options[i];
-						bool block = o.kind == OptKind::MSet && eval_.role(dec.player, o.code).hand_trap;
+						bool block = o.kind == OptKind::MSet && eval_.usable_hand_trap(duel.player_hints(dec.player), dec.player, o.code, LOCATION_HAND);
 						// ...unless the same card can be Normal Summoned: if the line wants it on the
 						// field (a blocker, a tribute), Set beats a face-up 0 ATK body.
 						if(block)
@@ -1049,7 +1073,7 @@ SearchOutput Searcher::run(const std::vector<RootState>& roots, uint8_t me, cons
 					if(duel.respond(opt.response)) {
 						responded = true;
 						traj.responses.push_back(opt.response);
-						traj.steps.push_back({dec.player, dec.type, opt.label, dec.minor, answer});
+						traj.steps.push_back(make_step(dec, opt, answer));
 						if(dec.player == me && opt.code &&
 						   (dec.type == DecisionType::Idle || dec.type == DecisionType::Chain || dec.type == DecisionType::EffectYesNo) &&
 						   opt.kind != OptKind::Pass)
@@ -1183,8 +1207,7 @@ double Searcher::option_weight(const Duel& duel, const Decision& dd, const Optio
 	if(cfg.priorities && dd.player == me)
 		w *= cfg.priorities->factor(dd, o, dd.player == duel.turn_player());
 	w *= selection_factor(db_, dd, o);
-	if((o.kind == OptKind::Summon || o.kind == OptKind::MSet) && eval_.role(dd.player, o.code).hand_trap)
-		w *= o.kind == OptKind::Summon ? 0.01 : 0.1;
+	w *= hand_trap_summon_factor(eval_, duel, dd, o);  // (a face-up 0 ATK body: no likelier than a Set one)
 	if(o.kind == OptKind::ToBattle && !has_attacker(duel.board(), dd.player))
 		w *= 0.01;
 	if(dd.options.size() > 1 && duel.wasted_activation(o))
@@ -1251,7 +1274,7 @@ bool Searcher::play_out(Duel& d, Trajectory& out, uint8_t me, const SearchConfig
 			}
 		}
 		const Option& o = dec.options[pick];
-		Step st{dec.player, dec.type, o.label, dec.minor, answering(d, dec, o)};
+		Step st = make_step(dec, o, answering(d, dec, o));
 		if(!d.respond(o.response))
 			return false;
 		out.responses.push_back(o.response);
@@ -1369,8 +1392,7 @@ bool Searcher::improve_line(const RootState& root, Trajectory& t, uint8_t me, co
 		if(cfg.priorities && dd.player == me)
 			w *= cfg.priorities->factor(dd, o, dd.player == duel.turn_player());
 		w *= selection_factor(db_, dd, o);
-		if((o.kind == OptKind::Summon || o.kind == OptKind::MSet) && eval_.role(dd.player, o.code).hand_trap)
-			w *= o.kind == OptKind::Summon ? 0.01 : 0.1;
+		w *= hand_trap_summon_factor(eval_, duel, dd, o);  // (a face-up 0 ATK body: no likelier than a Set one)
 		if(o.kind == OptKind::ToBattle && !has_attacker(duel.board(), dd.player))
 			w *= 0.01;
 		return w;
@@ -1428,7 +1450,7 @@ bool Searcher::improve_line(const RootState& root, Trajectory& t, uint8_t me, co
 				}
 			}
 			const Option& o = dec.options[pick];
-			Step st{dec.player, dec.type, o.label, dec.minor, answering(d, dec, o)};
+			Step st = make_step(dec, o, answering(d, dec, o));
 			auto resp = o.response;
 			if(!d.respond(resp)) {
 				// an answer the rules refuse (rare): try the first one
@@ -1497,7 +1519,11 @@ bool Searcher::improve_line(const RootState& root, Trajectory& t, uint8_t me, co
 					break;
 				std::vector<Step> rest;
 				for(const auto& l : (*arrangements)[i])
-					rest.push_back(Step{me, DecisionType::Idle, l, false, false});
+					{
+						Step st;
+						st.player = me, st.type = DecisionType::Idle, st.label = l;
+						rest.push_back(std::move(st));
+					}
 				if(!d.replay(root.setup, root.history))
 					break;
 				results[i].root = cur.root;
@@ -1572,7 +1598,7 @@ bool Searcher::improve_line(const RootState& root, Trajectory& t, uint8_t me, co
 				if(jobs[j].option >= wd.options.size())
 					continue;
 				const Option& o = wd.options[jobs[j].option];
-				out.steps.push_back({wd.player, wd.type, o.label, wd.minor, answering(w, wd, o)});
+				out.steps.push_back(make_step(wd, o, answering(w, wd, o)));
 				out.responses.push_back(o.response);
 				if(!w.respond(o.response))
 					continue;
@@ -1612,7 +1638,7 @@ bool Searcher::drop_idle_plays(const RootState& root, Trajectory& t, uint8_t pla
 		const Step& s = t.steps[i];
 		if(s.type == DecisionType::Idle && s.player != player)
 			break;  // the other player's turn
-		if(s.player == player && s.type == DecisionType::Idle && s.label.rfind("Go to ", 0) != 0)
+		if(s.player == player && s.type == DecisionType::Idle && !step_phase(s))
 			starts.push_back(i);
 	}
 	for(size_t n = starts.size(); n-- > 0 && tries < 30;) {
@@ -1623,7 +1649,7 @@ bool Searcher::drop_idle_plays(const RootState& root, Trajectory& t, uint8_t pla
 		bool quiet = true;
 		while(j < t.steps.size() && t.steps[j].type != DecisionType::Idle) {
 			const Step& x = t.steps[j];
-			if(x.player != player && !x.minor && !is_pass_label(x.label) && x.type != DecisionType::Place)
+			if(x.player != player && !x.minor && !step_pass(x) && x.type != DecisionType::Place)
 				quiet = false;  // the other player answered it: not comparable without it
 			++j;
 		}
@@ -1643,9 +1669,20 @@ bool Searcher::drop_idle_plays(const RootState& root, Trajectory& t, uint8_t pla
 	return changed;
 }
 
+bool ends_turn(const Trajectory& t, uint8_t player) {
+	for(const auto& s : t.steps) {
+		if(s.player != player || s.minor || step_pass(s))
+			continue;
+		if(s.type == DecisionType::Idle || s.type == DecisionType::Chain || s.type == DecisionType::Battle ||
+		   s.type == DecisionType::EffectYesNo)
+			return step_is(s, OptKind::ToEnd, "Go to End Phase");
+	}
+	return false;
+}
+
 std::string first_action(const Trajectory& t, uint8_t player) {
 	for(const auto& s : t.steps) {
-		if(s.player != player || s.minor || is_pass_label(s.label))
+		if(s.player != player || s.minor || step_pass(s))
 			continue;
 		if(s.type == DecisionType::Idle || s.type == DecisionType::Chain || s.type == DecisionType::Battle ||
 		   s.type == DecisionType::EffectYesNo)
@@ -1663,7 +1700,7 @@ std::vector<std::string> describe(const Trajectory& t, uint8_t player, bool incl
 		bool mine = s.player == player;
 		if(!mine && !include_other)
 			continue;
-		if(is_pass_label(s.label))
+		if(step_pass(s))
 			continue;
 		bool starts = s.type == DecisionType::Idle || s.type == DecisionType::Chain || s.type == DecisionType::Battle ||
 		              s.type == DecisionType::EffectYesNo;

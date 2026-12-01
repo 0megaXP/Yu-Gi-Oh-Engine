@@ -1,4 +1,6 @@
 #include "evaluate.h"
+#include "eval_params.h"
+#include "nonengine.h"
 #include "valuenet.h"
 
 #include <algorithm>
@@ -58,6 +60,32 @@ Evaluator::Evaluator(const CardDB& db, const Deck& d0, const Deck& d1) : db_(db)
 		column_threat_[p] = k ? 1.0 - std::pow(1.0 - k / n, 6.0) : 0.0;
 	}
 	net_ = db.value_net();
+	params_ = db.eval_params();
+	arch_[0] = archetype_key(db, d0);
+	arch_[1] = archetype_key(db, d1);
+	// B3: each hand trap's measured value in this matchup (nonengine.h), going first and second
+	// averaged (the position doesn't say who went first); the whole format when the matchup has
+	// too few games. Weighted by the games behind it: none below 10, full from 300.
+	if(const NeValues* nv = db.nonengine_values().get()) {
+		const uint16_t key[2] = {arch_[0], arch_[1]};
+		for(int p = 0; p < 2; ++p)
+			for(uint32_t code : decks[p]->main) {
+				const uint32_t sid = db.script_id(code);
+				if(ht_measured_[p].count(sid) || !role(static_cast<uint8_t>(p), sid).hand_trap)
+					continue;
+				double sum = 0, games = 0;
+				for(uint16_t opp : {key[1 - p], static_cast<uint16_t>(0)}) {
+					for(bool first : {true, false})
+						if(const NeValues::Entry* e = nv->get(key[p], opp, first, sid); e && e->games >= 10) {
+							sum += e->delta * e->games;
+							games += e->games;
+						}
+					if(games > 0)
+						break;  // the matchup's own measure when there is one
+				}
+				ht_measured_[p][sid] = games > 0 ? (sum / games) * std::min(1.0, games / 2 / 300.0) : 0.0;
+			}
+	}
 }
 
 uint32_t Evaluator::locked_attributes(uint64_t hint) const {
@@ -95,9 +123,18 @@ uint32_t Evaluator::locked_attributes(uint64_t hint) const {
 	return mask;
 }
 
+double Evaluator::measured_hand_trap(uint8_t p, uint32_t code) const {
+	auto it = ht_measured_[p & 1].find(db_.script_id(code));
+	return it == ht_measured_[p & 1].end() ? 0.0 : it->second;
+}
+
 bool Evaluator::effect_locked(const Board& b, uint8_t p, uint32_t code, uint32_t loc) const {
+	return effect_locked(b.hints[p & 1], code, loc);
+}
+
+bool Evaluator::effect_locked(const std::vector<uint64_t>& hints, uint32_t code, uint32_t loc) const {
 	uint32_t locked = 0;
-	for(uint64_t h : b.hints[p & 1])
+	for(uint64_t h : hints)
 		locked |= locked_attributes(h);
 	if(!locked)
 		return false;
@@ -315,6 +352,9 @@ Evaluation Evaluator::evaluate(const Board& b, uint8_t me, uint8_t next, bool en
 				int n = copies[cv.code]++;
 				const size_t left = b.hand[1 - p].size();
 				iv = (iv + 0.15) * (n == 0 ? 1.0 : 0.55) * (left == 0 ? 0.4 : left == 1 ? 0.7 : 1.0);
+				// what the card is measured to win in this matchup (B3, eval_params.h), within ±0.35
+				if(params_ && params_->hand_trap_prior != 0)
+					iv = std::max(0.0, iv + std::clamp(params_->hand_trap_prior * measured_hand_trap(p, cv.code), -0.35, 0.35));
 			}
 			v += std::max(iv, defending ? 0.3 : 0.55);
 		}
@@ -490,7 +530,8 @@ Evaluation Evaluator::evaluate(const Board& b, uint8_t me, uint8_t next, bool en
 	ev.raw = ev.value[me] - ev.value[1 - me];
 	// The learned correction (trained so the score predicts who wins), split between the sides.
 	if(net_) {
-		const double c = net_->correction(features(b, me, next, ev.value));
+		const double c = net_->has_cards() ? net_->correction(features(b, me, next, ev.value), card_ids(b, me))
+		                                   : net_->correction(features(b, me, next, ev.value));
 		ev.value[me] += c / 2;
 		ev.value[1 - me] -= c / 2;
 		ev.raw += c;
@@ -499,6 +540,60 @@ Evaluation Evaluator::evaluate(const Board& b, uint8_t me, uint8_t next, bool en
 	if(want_notes)
 		std::sort(ev.notes.begin(), ev.notes.end(), [](auto& a, auto& c) { return a.value > c.value; });
 	return ev;
+}
+
+namespace {
+uint32_t card_hash(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+	uint64_t h = 0x9E3779B97F4A7C15ull ^ (uint64_t(a) << 48) ^ (uint64_t(b) << 40) ^ (uint64_t(d) << 24) ^ c;
+	h ^= h >> 33;
+	h *= 0xff51afd7ed558ccdull;
+	h ^= h >> 33;
+	h *= 0xc4ceb9fe1a85ec53ull;
+	h ^= h >> 33;
+	return static_cast<uint32_t>(h) & (Evaluator::kCardFeatureDim - 1);
+}
+}  // namespace
+
+std::vector<uint32_t> Evaluator::card_ids(const Board& b, uint8_t me) const {
+	std::vector<uint32_t> ids;
+	for(uint8_t side = 0; side < 2; ++side) {
+		const uint8_t p = side == 0 ? me : static_cast<uint8_t>(1 - me);
+		const uint32_t faces = arch_[1 - p] + 1u;  // +1: 0 is "every matchup"
+		auto add = [&](uint32_t code, uint32_t where) {
+			if(!code)
+				return;
+			const uint32_t sid = db_.script_id(code);
+			ids.push_back(card_hash(side, where, sid, 0));
+			ids.push_back(card_hash(side, where, sid, faces));
+		};
+		for(const auto& c : b.hand[p])
+			add(c.code, 1);
+		for(const auto& c : b.mzone[p])
+			add(c.code, (c.pos & POS_FACEUP) ? 2 : 3);
+		for(const auto& c : b.szone[p])
+			add(c.code, (c.pos & POS_FACEUP) ? 4 : 5);
+		for(const auto& c : b.grave[p])
+			add(c.code, 6);
+		for(const auto& c : b.banished[p])
+			add(c.code, 7);
+		// next turn (C3): each monster in the hand that needs tributes to be Normal Summoned, ready
+		// (enough spare monsters on the field) or waiting, by its ATK in 500s: what the search, which
+		// looks to the end of the opponent's reply, can't see pay off
+		int spare = 0;
+		for(const auto& c : b.mzone[p])
+			if(c.code && c.owner == p && (!(c.pos & POS_FACEUP) || role(p, c.code).hand_trap || c.atk < 1200 || (c.type & TYPE_TOKEN)))
+				++spare;
+		for(const auto& c : b.hand[p]) {
+			const CardInfo* ci = c.code ? db_.get(c.code) : nullptr;
+			if(!ci || !(ci->type & TYPE_MONSTER) || ci->is_extra_deck() || (ci->type & TYPE_SPSUMMON) || ci->lv() < 5)
+				continue;
+			const int need = ci->lv() >= 7 ? 2 : 1;
+			const uint32_t atk = static_cast<uint32_t>(std::min(std::max(ci->atk, 0), 4999) / 500);
+			ids.push_back(card_hash(side, spare >= need ? 8 : 9, atk, 0));
+			ids.push_back(card_hash(side, spare >= need ? 8 : 9, atk, faces));
+		}
+	}
+	return ids;
 }
 
 std::vector<float> Evaluator::features(const Board& b, uint8_t me, uint8_t next, const double value[2]) const {
