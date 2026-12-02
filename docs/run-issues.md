@@ -17,6 +17,49 @@ starts the next one as it ends, waiting until 5 h 45 min after its start; the ho
 
 ---
 
+## night-46776659684 — 2 Dec, 01:11–06:30 (Rome), started by the previous run
+
+Built ffe7618 (learned night-46720697329; includes 91b7f0c/072530d: parallel games, simulator duels, live
+duel). Success; kept 9776479 (non-engine values, the format's decks, end boards, deck library; no part won
+the arena); publish ran (46817650159); `next` started night-46817669312 at once.
+
+- **open — followall crashed with a segmentation fault again**, as on 1 Dec 19:57, no better: 11 of the 24
+  follow shards (2 in five of the six jobs, 1 in the other). 2,795 of 5,699 games followed (38,580
+  positions), the other 2,904 fell back to the app's 20,110 positions; only 5 shards wrote their real
+  players' moves.
+- **watch — follow re-followed every game again** (0 of 5,699 from the cache, 94.5 min; 96 last run): the
+  cache key hashes engine/src, changed again by 91b7f0c/072530d. The cache now holds 3,021 games and the next
+  run builds no engine change, so it should be used there. Beside self-play, so the run wasn't longer.
+- **noted — real players' moves judged**: 27,449 judged, 14,620 examples (average weight 0.85–0.87) in the 5
+  shards that finished (32,331 / 17,021 last run); 37,100 real players' moves as policy examples in
+  training (35,576). Human log loss 0.936 → 0.573.
+- **watch — the self-play policy log loss got worse** with the new policy: 1.077 → 1.089 (last run 1.111 →
+  1.083), while the human one fell 0.936 → 0.573: the real players' moves may be pulling the policy away
+  from the bots' searches. Overall 1.047 → 0.979.
+- **watch — no new part went to the arena**: check.py sent nothing new; the four pending parts filled it.
+  Value network 0.505 ± 0.020 after 3 runs (160 pairs; 0.530 tonight), at half strength 0.519 ± 0.026 (120
+  pairs; 0.480 tonight), non-engine timing 0.487 ± 0.032 (80 pairs; 0.473 tonight), evaluator settings
+  `hand_trap_prior` 5 0.516 ± 0.038 (60 pairs; 0.501 tonight). All pending; the full value network is
+  sitting at 0.50 and keeps tonight's network out of the arena. Arena 100 min (93).
+- **watch — the value network learned no card values again** (`card_weights` 0), as on 1 Dec 19:57;
+  validation log loss 0.550 (0.549 last run), base 0.664.
+- **watch — 7.3% of games cut at the turn limit** (68 of 929; 6.3% last run): Toon 11.7% (7.6%), Ryzeal
+  10.3% (5.7%), Tri-Brigade 9.4% (8.1%), Unchained 9.1% (9.2%), Radiant 6.1%. Worse again, back to the
+  level before the 1 Dec fix; 68 fewer games (929).
+- **watch — going second rarely wins, Toon worse**: Toon 2 of 53 going-second pieces in a line that won (9
+  of 62), Tri-Brigade Toon 2 of 67 (2 of 58), Unchained 4 of 44 (6 of 43), Radiant Typhoon 10 of 43 (14 of
+  48); Ryzeal Toon better, 20 of 57 (11 of 65).
+- **noted — format decks**: five lists moved from their 17 Nov to their 18 Nov version (same players:
+  Angelechy bricard, Ars Magna Power Patron Artmage dumoulin, Radiant Typhoon gangapersaud, Ryzeal Toon
+  roberts, Tri-Brigade Toon damadzic; 91–97% the same). Shared pool 26,715 pieces (967 found this run, 64
+  beaten); the app's copy 8,611 (8,499). 1,918 real end boards (+7), committed.
+- **noted — the app's deck learning**: 5 `local-pos-*`/`local-pol-*` uploads used (846 games, 35,166
+  positions, 15,097 policy examples) and 2 simulator starts (32 moves). 2 `local-slow-*` uploads since the
+  last run ended (6 games, all `timed_out` after 157–187 moves in turns 2–6; none stuck or slow); 0 `ci-stuck-*`.
+- **open — the hourly backup still never fires**, as on 1 Dec: no `schedule` run since 30 Nov. The chain
+  works (the next run started 2 s after this one ended).
+- **harmless — 65 Node DEP0005 `Buffer()` warnings**.
+
 ## night-46720697329 — 1 Dec, 19:57–01:11 (Rome), started by the previous run
 
 Built 2670269 (learned night-46661593900; includes 1783c8c/3c6e518: card values, real players' moves as
