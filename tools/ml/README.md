@@ -52,11 +52,13 @@ It also learns from real players (`engine/src/human.h`): the follow job walks th
 followed game (`followall --examples`) and, at each real decision with two or more answers, the
 engine values every answer with a short search from that player's view. The player's choice is an
 example weighted by how the engine rates it: full weight within 0.02 of its best answer, less the
-worse it rates it (at least a tenth), times 2 against the bots' own searches. Every replay teaches;
+worse it rates it (at least a tenth), counted like one of the bots' own searches (`policy-train
+--human-scale`, 0.5 of the files' weight; at 2 times they pulled the policy away from the searches). Every replay teaches;
 the engine decides how much each move does (and when players keep winning with a move it rates low,
 the value network's training on those games raises its rating). The examples are kept in the
 follow cache with the positions, so every game teaches every run. The new policy is kept only if
-it predicts the held-out real moves and the held-out searches no worse, and wins its arena test.
+it predicts the held-out real moves no worse and the held-out searches at most 0.01 worse, and wins
+its arena test.
 
 ## Evaluator settings (`engine/src/eval_params.h`)
 

@@ -885,6 +885,10 @@ int run_pool_merge(const std::vector<std::string>& files, const CardDB& db, cons
 
 int run_policy_train(const std::vector<std::string>& files, const CardDB& db, const Opts& opt) {
 	auto get = [&](const std::string& k, const std::string& def) { return opt_get(opt, k, def); };
+	// how much a real player's move counts against a bot search's (their files carry kHumanScale):
+	// at 2, 37,000 of them pulled the policy away from the searches (2 Dec: searches' log loss
+	// 1.077 -> 1.089); 0.5 counts each one like a search's example
+	const float human_scale = std::stof(get("human-scale", "0.5"));
 	std::vector<PolicyExample> train, val;
 	std::vector<char> val_human;  // per held-out example: a real player's move (human.h)
 	std::hash<std::string> h;
@@ -910,6 +914,8 @@ int run_policy_train(const std::vector<std::string>& files, const CardDB& db, co
 				continue;
 			e.chosen = static_cast<int>(std::max_element(e.target.begin(), e.target.end()) - e.target.begin());
 			e.weight = static_cast<float>(v["w"].num(1));
+			if(v["kind"].str() == "hex")
+				e.weight *= human_scale;  // real players' moves: written at kHumanScale (2), counted once
 			if(!(e.weight > 0))
 				continue;
 			if(h(v["g"].str()) % 100 < 15) {

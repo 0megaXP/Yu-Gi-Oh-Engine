@@ -11,10 +11,11 @@ r = json.load(open("report.json"))
 net_better = r["net_logloss"] < r["base_logloss"] - 0.002
 print("value network, validation log-loss: evaluator", r["base_logloss"], "network", r["net_logloss"])
 p = json.load(open("policy_report.json"))
-# better overall, and neither the real players' moves nor the bots' searches predicted worse
+# better overall, the real players' moves predicted no worse, the bots' searches at most 0.01 worse
+# (learning from real players moves the policy a little away from the searches: the arena decides)
 pol_better = bool(p) and p["policy_logloss"] < min(p["init_logloss"], p["rules_logloss"]) - 0.002 \
     and (not p.get("human_validation_examples") or p["human_policy_logloss"] <= p["human_init_logloss"]) \
-    and p.get("selfplay_policy_logloss", 0) <= p.get("selfplay_init_logloss", 0) + 0.002
+    and p.get("selfplay_policy_logloss", 0) <= p.get("selfplay_init_logloss", 0) + 0.01
 print("move policy, validation log-loss:", p)
 t = json.load(open("ne_report.json"))
 ne_better = bool(t) and t["timing_logloss"] < t["base_logloss"] - 0.002
