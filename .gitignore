@@ -11,3 +11,5 @@ android/local.properties
 *.class
 result*.json
 build-win/
+__pycache__/
+build-asan/

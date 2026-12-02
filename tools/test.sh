@@ -143,6 +143,9 @@ print(len(ex), "examples")
 PY
 build/ygoe-cli policy-train "$OUT/human_ex.jsonl" "$OUT/human_ex.jsonl" --out "$OUT/human_policy.json" --report "$OUT/human_pol.json" > /dev/null
 grep -q '"human_validation_examples"' "$OUT/human_pol.json"
+echo "== the rules core: removing a grant effect at the End Phase doesn't free the next one being walked (patch 0006; a D/D game crashed every search)"
+timeout 900 build/ygoe-cli simreplay examples/sim_dd_reset_phase.json --at 33 --bot normal --iterations 300 > "$OUT/dd_reset.txt" 2>&1
+grep -q "^  > P0 idle: " "$OUT/dd_reset.txt"
 echo "== self-play games cut at the turn limit are counted"
 printf '%s\n' '{"g":"a","z0":1,"fin":1,"arch":[98]}' '{"g":"b","z0":0.5,"fin":0,"arch":[98]}' > "$OUT/games.jsonl"
 python3 tools/ml/turn_cap.py "$OUT/games.jsonl" | grep -q "^turn limit: 1 of 2 games cut"

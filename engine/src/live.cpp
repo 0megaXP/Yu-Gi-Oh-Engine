@@ -298,8 +298,9 @@ void LiveDuel::begin(const Deck& d0, const Deck& d1) {
 	steps_turn_ = duel_->turn();
 	// the starting hands are hidden from the other player (a replay's start position too)
 	duel_->take_hand_news();
+	const Board start = duel_->board();  // (a range-for over a temporary's member reads freed memory)
 	for(uint8_t p = 0; p < 2; ++p)
-		for(const auto& c : duel_->board().hand[p])
+		for(const auto& c : start.hand[p])
 			if(c.code)
 				++last_hand_[p][c.code];
 	ok_ = true;
@@ -975,7 +976,8 @@ int LiveDuel::choose(BotLevel level) {
 				} else {
 					int locked = 0;
 					std::set<uint32_t> seen;
-					for(const auto& c : duel_->board().hand[d.player])
+					const Board now = duel_->board();
+					for(const auto& c : now.hand[d.player])
 						if(c.code && !c.spent() && covered(c.code) && seen.insert(c.code).second)
 							++locked;
 					if(locked) {
@@ -1538,7 +1540,8 @@ int LiveDuel::choose(BotLevel level) {
 	} else if(d.type == DecisionType::Idle && d.player == duel_->turn_player() && duel_->phase() == PHASE_MAIN1 &&
 	          want_opt && want_opt->kind == OptKind::ToBattle) {
 		bool attacker = false;
-		for(const auto& c : duel_->board().mzone[d.player])
+		const Board now = duel_->board();
+		for(const auto& c : now.mzone[d.player])
 			attacker = attacker || (c.code && (c.pos & POS_FACEUP_ATTACK));
 		const int most = out.moves.front().visits;
 		const MoveStats* other = nullptr;
