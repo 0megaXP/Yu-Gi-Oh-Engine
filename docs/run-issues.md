@@ -17,6 +17,50 @@ starts the next one as it ends, waiting until 5 h 45 min after its start; the ho
 
 ---
 
+## night-46817669312 — 2 Dec, 06:30–11:46 (Rome), started by the previous run
+
+Built 9776479 (learned night-46776659684; no engine change). Success; kept def436d (non-engine values, end
+boards, deck library; no part won the arena); publish ran (46864492688); `next` started night-46864517347 at
+once (it builds 1eb6661/1b994cb/c8f86b7, pushed during this run).
+
+- **open — followall crashed with a segmentation fault again**, as on 2 Dec 01:11, a little worse: 13 of the
+  24 follow shards (11 last run). Only 6 shards wrote their summaries; 1eb6661 (judge each game in a child
+  process) and 1b994cb (rules core patch 0006) were pushed during this run and apply from night-46864517347.
+- **noted — the follow cache worked**: 2,909 of 5,699 games from the cache, 2,790 to follow; follow took 53.5
+  min (94.5 last run). 2,966 games followed (2,795), 41,160 positions (38,580), 379 to the end, 32.7% of moves
+  followed; the other 2,733 fell back to the app's 19,354 positions. Stops mostly in turns 1–2 ("the game went
+  differently" 1,657, "too many tries" 780). Cache now 3,196 games.
+- **watch — few real players' moves judged tonight**: 3,232 judged, 1,683 examples (average weight 0.84–0.87)
+  in the 6 shards that finished (27,449 / 14,620 last run), because of the crashes; one finished shard judged 0.
+  Training still had 40,473 real players' moves as policy examples (37,100). Human log loss 0.935 → 0.561.
+- **watch — the self-play policy log loss got worse again**: 1.081 → 1.094 (last run 1.077 → 1.089), while the
+  human one fell; overall 1.048 → 0.974. c8f86b7 (real players' moves weighted like the searches) is meant
+  to address this from the next run.
+- **noted — the value network learned card values** (`card_weights` 40,143; 0 the last two runs): validation
+  log loss 0.547 with them, 0.554 with the layers only (0.550 last run), base 0.665. It didn't go to the
+  arena: check.py sent nothing new while the four older parts were pending.
+- **by design — arena**: value network (from night-46661593900) rejected, 0.490 ± 0.017 after 4 runs (220
+  pairs; 0.452 tonight); at half strength rejected, 0.506 ± 0.022 (160 pairs; 0.468 tonight) — close but not
+  enough after 4 runs. Pending: non-engine timing 0.486 ± 0.026 (120 pairs; 0.482 tonight), evaluator
+  settings `hand_trap_prior` 5 0.474 ± 0.028 (100 pairs; 0.412 tonight, falling). Arena 95 min (100).
+- **watch — 9.9% of games cut at the turn limit** (89 of 898; 7.3% last run), just under the 10% mark and
+  getting worse for the third run: Tri-Brigade 16.5% (9.4%), Toon 16.5% (11.7%), Unchained 11.8% (9.1%),
+  Ryzeal 11.4% (10.3%), Elfnote 8.4%. 31 fewer games (898); 41,172 positions (42,302: 39,068 normal, 1,986 from
+  real end boards, 118 from real start positions).
+- **watch — going second never won for three decks**: Toon 0 of 63 going-second pieces in a line that won (2 of
+  53), Tri-Brigade Toon 0 of 66 (2 of 67), Unchained 0 of 45 (4 of 44), Ryzeal Toon 9 of 65 (20 of 57); Radiant
+  Typhoon 11 of 58 (10 of 43). The Ars Magna decks and Angelechy are fine (29–47 each).
+- **noted — format decks**: the same eight as last run. Shared pool 27,475 pieces (970 found this run, 51
+  beaten); the app's copy 8,745 (8,611). 1,919 real end boards (+1), committed. ml-data 135 assets at build,
+  180 now.
+- **noted — the app's deck learning**: 25 `local-pos-*`/`local-pol-*` uploads used (920 games, 37,932
+  positions, 17,413 policy examples) and 2 simulator starts (32 moves). 12 `local-slow-*` uploads during the
+  run (34 games, all `timed_out` after 118–253 moves in turns 2–9; none stuck or slow; 6 games last run);
+  0 `ci-stuck-*`.
+- **watch — the hourly backup fired once**: a `schedule` run at 07:54 (gate only, rightly skipped), the first
+  since 30 Nov, but only one in this run's 5 hours. The chain works (next run 0 s after this one ended).
+- **harmless — 65 Node DEP0005 `Buffer()` warnings**.
+
 ## night-46776659684 — 2 Dec, 01:11–06:30 (Rome), started by the previous run
 
 Built ffe7618 (learned night-46720697329; includes 91b7f0c/072530d: parallel games, simulator duels, live
