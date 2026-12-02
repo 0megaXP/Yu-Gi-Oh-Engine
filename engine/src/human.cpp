@@ -106,6 +106,8 @@ std::vector<std::string> human_examples(const CardDB& db, ScriptCache& scripts, 
 						std::snprintf(wb, sizeof wb, "],\"w\":%.4f,\"gap\":%.4f}", w * kHumanScale, gap);
 						o << wb;
 						out.push_back(o.str());
+						if(cfg.on_example)
+							cfg.on_example(out.back());
 						++st.examples;
 						st.weight += w;
 						st.full += w >= 1.0;

@@ -13,6 +13,7 @@
 // move the engine rates low and win with it, the value network's training on those games'
 // positions (tools/ml/train.py, replay positions count 3 times) raises the engine's rating.
 #pragma once
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,8 @@ struct HumanExampleConfig {
 	int max_decisions = 80;        // per game
 	int threads = 1;
 	int players = 3;               // whose decisions: bit 0 player 0, bit 1 player 1
+	// called with each example as it's made (besides the returned list)
+	std::function<void(const std::string&)> on_example;
 };
 
 struct HumanExampleStats {

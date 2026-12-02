@@ -13,6 +13,10 @@
 #include <iostream>
 #include <memory>
 #include <algorithm>
+#ifdef __unix__
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include <atomic>
 #include <thread>
 #include <map>
@@ -364,7 +368,7 @@ int main(int argc, char** argv) {
 			exo.open(ex_path);
 			ex_scripts = std::make_unique<ScriptCache>(a.get("scripts", "third_party/CardScripts"));
 		}
-		int examples = 0, judged = 0;
+		int examples = 0, judged = 0, ex_crashed = 0;
 		double ex_weight = 0;
 		std::string line;
 		int n = 0, done = 0, complete = 0, positions = 0;
@@ -386,12 +390,58 @@ int main(int argc, char** argv) {
 			out << r["jsonl"].str();
 			if(ex_scripts && r["replay"].is_object() &&
 			   std::chrono::duration<double>(std::chrono::steady_clock::now() - ex_t0).count() < ex_budget) {
+				out.flush();
 				HumanExampleStats hs;
+				bool crashed = false;
+#ifdef __unix__
+				// in a child process: a crash of the rules core in one of the searches (a card
+				// script, seen on 1 Dec in a D/D game) loses this game's examples, not the shard's
+				// remaining games
+				const std::string tmp = ex_path + ".game";
+				const pid_t pid = fork();
+				if(pid == 0) {
+					std::ofstream t(tmp);
+					HumanExampleStats cs;
+					hc.on_example = [&t](const std::string& e) { t << e << "\n" << std::flush; };  // kept if a later search crashes
+					human_examples(db, *ex_scripts, r["replay"], game, hc, &cs);
+					t << "{\"kind\":\"stats\",\"examples\":" << cs.examples << ",\"decisions\":" << cs.decisions
+					  << ",\"weight\":" << cs.weight << "}\n";
+					t.close();
+					std::_Exit(0);
+				}
+				int status = 0;
+				if(pid < 0 || waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+					crashed = true;
+					std::fprintf(stderr, "%s: judging the players' moves crashed (signal %d): the examples before it kept\n", game.c_str(),
+					             WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+				}
+				{
+					std::ifstream t(tmp);
+					std::string l;
+					while(std::getline(t, l)) {
+						const json::Value v = json::Value::parse(l);
+						if(!v.is_object())
+							continue;  // (a line cut by the crash)
+						if(v["kind"].str() == "stats") {
+							hs.decisions = static_cast<int>(v["decisions"].integer(0));
+						} else {
+							exo << l << "\n";
+							++hs.examples;
+							hs.weight += v["w"].num(0) / kHumanScale;
+						}
+					}
+				}
+				std::remove(tmp.c_str());
+#else
 				for(const auto& e : human_examples(db, *ex_scripts, r["replay"], game, hc, &hs))
 					exo << e << "\n";
-				exo << "{\"kind\":\"hexdone\",\"game\":" << json::quote(game) << ",\"examples\":" << hs.examples << "}\n";
+#endif
+				// (a game that crashed counts as judged: following it again would crash again)
+				exo << "{\"kind\":\"hexdone\",\"game\":" << json::quote(game) << ",\"examples\":" << hs.examples
+				    << (crashed ? ",\"crashed\":true" : "") << "}\n";
 				exo.flush();
 				examples += hs.examples, judged += hs.decisions, ex_weight += hs.weight;
+				ex_crashed += crashed;
 			}
 			positions += static_cast<int>(r["positions"].integer(0));
 			complete += r["complete"].boolean() ? 1 : 0;
@@ -404,8 +454,8 @@ int main(int argc, char** argv) {
 		}
 		std::printf("shard %d/%d: %d games, %d followed, %d to the end, %d positions\n", shard, shards, n, done, complete, positions);
 		if(ex_scripts)
-			std::printf("shard %d/%d: %d of the players' moves judged, %d examples (average weight %.2f)\n", shard, shards, judged, examples,
-			            examples ? ex_weight / examples : 0.0);
+			std::printf("shard %d/%d: %d of the players' moves judged, %d examples (average weight %.2f), %d games crashed while judging\n",
+			            shard, shards, judged, examples, examples ? ex_weight / examples : 0.0, ex_crashed);
 		return 0;
 	}
 	if(cmd == "sims") {
