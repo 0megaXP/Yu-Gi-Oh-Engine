@@ -1,8 +1,13 @@
-# Learn run issues
+# Learn run issues (archive, up to 2 Dec 2026)
 
-Everything that went wrong, or looked wrong, in the nightly Learn runs (`.github/workflows/ml.yml`),
-newest run first. The run report (the scheduled task that reports each run) adds a section here for
-every run it reports; fixes are noted on the issue they fix.
+**From 3 Dec the Learn runs' problems are tracked as GitHub issues** with the `learn-run` label
+(https://github.com/0megaXP/Yu-Gi-Oh-Engine/issues?q=label%3Alearn-run): one issue per problem, a
+comment for each run it happens in again, closed by the commit that fixes it ("Fixes #N") and
+reopened if it comes back. The run report sends each run's full numbers as its message. This file
+is no longer updated; it keeps the history of the runs from 27 Nov to 2 Dec.
+
+What went wrong, or looked wrong, in the Learn runs (`.github/workflows/ml.yml`), newest run first.
+The run report added a section here for every run it reported.
 
 Status: **open** (not dealt with), **watch** (expected, or to check again on the next runs),
 **fixed** (with the commit), **by design** (how it is meant to work).
