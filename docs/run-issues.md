@@ -17,6 +17,71 @@ starts the next one as it ends, waiting until 5 h 45 min after its start; the ho
 
 ---
 
+## night-46720697329 — 1 Dec, 19:57–01:11 (Rome), started by the previous run
+
+Built 2670269 (learned night-46661593900; includes 1783c8c/3c6e518: card values, real players' moves as
+policy examples). Success; kept ffe7618 (move policy 0.649, non-engine values, the format's decks, end
+boards, deck library); publish ran (46776626876); `next` started night-46776659684.
+
+- **open — followall crashed with a segmentation fault** in at least 11 of the 24 follow shards (the
+  new `--examples` path, engine/src/human.cpp; 0 crashes the run before without it): only 2,764 of 5,676
+  games followed (37,852 positions; 74,112 last run), the other 2,912 fell back to the app's 18,960
+  positions, and the follow cache shrank to 2,956 games, so the next run re-follows the rest.
+- **open — follow took 96 min** (61–96 min per job; 66 last run, 0.4 the run before): 0 of 5,676 games
+  from the cache again (the cache key hashes engine/src, changed by 1783c8c) and every move judged within a
+  5,400 s budget. It runs beside self-play, so the run wasn't longer, but the cache can't help until
+  the follower stops changing.
+- **noted — real players' moves judged**: 32,331 judged, 17,021 examples (average weight 0.85–0.87) in the 6
+  shards that finished; 35,576 real players' moves as policy examples in training (partial shards
+  included). Human log loss 0.969 → 0.567 with the new policy; it goes to the arena next run at the earliest.
+- **by design — arena**: move policy (from night-46661593900) kept, 0.592 ± 0.030 (2 runs, 80 pairs; 0.649
+  tonight). Pending: value network at half strength 0.538 ± 0.033 (80 pairs), value network 0.490 ± 0.027
+  (100 pairs), new non-engine timing 0.502 ± 0.048 (40 pairs), evaluator settings `hand_trap_prior` 5
+  0.548 ± 0.067 (20 pairs). Arena 93 min (81): five parts instead of four.
+- **watch — the value network learned no card values** (`card_weights` 0): the card weights didn't beat the
+  layers on held-out games; only tonight's positions carry the cards (`"c"`), which also doubled the
+  night file (2.3 MB, 1.0 MB last run).
+- **watch — 6.3% of games cut at the turn limit** (63 of 997; 8.5% last run): Unchained 9.2%, Tri-Brigade
+  8.1%, Toon 7.6% (13.9%), Elfnote 6.8%, Ryzeal 5.7% (13.9%). Better, but one run.
+- **watch — going second still rarely wins**, better than last run: Tri-Brigade Toon 2 of 58 going-second
+  pieces in a line that won (0 of 64), Unchained 6 of 43 (0 of 41), Toon 9 of 62 (0 of 62), Ryzeal Toon 11
+  of 65 (15 of 62), Radiant Typhoon 14 of 48 (5 of 47).
+- **watch — the app's deck learning is back**: 5 `local-pos-*` (1,966 positions) and 5 `local-slow-*`
+  uploads from 00:28 Rome, after this run's train job (they count for the next run). All 22 slow games
+  are `timed_out` (none stuck or with a slow move), cut in turns 2–9 after 99–239 moves; 16 of them
+  before this run ended.
+- **open — the hourly backup still never fires**, as on 1 Dec: no `schedule` run since 30 Nov. The chain
+  works (this run started 2 s after the previous one ended), so it only matters if a run fails.
+- **noted — format decks**: Ars Magna Elfnote davies (24 Nov) → jimenez (28 Nov); the rest unchanged. Shared
+  pool 25,975 pieces (954 found this run, 66 beaten); the app's copy 8,499. 1,911 real end boards (no new).
+- **harmless — 65 Node DEP0005 `Buffer()` warnings**.
+
+## night-46661593900 — 1 Dec, 14:55–19:57 (Rome), started by hand
+
+Added afterwards from the run's logs.
+
+Built 87183b8 (chained runs start at once). Success; kept 2670269 (non-engine values, end boards, deck
+library); publish ran (46720671573); `next` started night-46720697329 at once.
+
+- **watch — 8.5% of games cut at the turn limit** (81 of 949; 7.1% on 1 Dec 09:36), the first run with the
+  1 Dec hand-trap/tribute fix (c3835f9, 8488a7d): Ryzeal 13.9% (10.5%), Toon 13.9% (9.7%), Unchained 12.9%
+  (12.2%), Tri-Brigade 11.3% (11.4%), Elfnote 6.8%. The fix didn't bring it down; 45 fewer games (949).
+- **watch — follow re-followed every game** (0 of 5,676 from the cache, 66 min; 0.4 min last run): the
+  cache key hashes engine/src, changed by c3835f9/8488a7d. 74,112 positions, 33.4% of moves followed, 792
+  games to the end; beside self-play, so no longer run.
+- **watch — going second rarely wins**, worse, as on 1 Dec 09:36: Tri-Brigade Toon 0 of 64 going-second pieces
+  in a line that won (2 of 56), Unchained 0 of 41 (5 of 46), Toon 0 of 62 (6 of 51), Radiant Typhoon 5 of 47
+  (8 of 42), Ryzeal Toon 15 of 62 (18 of 56).
+- **by design — arena**: non-engine timing (from 30 Nov) rejected after 4 runs, 0.497 ± 0.019 (160 pairs;
+  0.487 tonight). New ones pending: value network at half strength 0.550 ± 0.055 (40 pairs), move policy
+  0.535 ± 0.047 (40 pairs), value network 0.497 ± 0.033 (60 pairs).
+- **noted — new games from the app**: 5,676 games (5,661) and 1,911 real end boards (1,906), from the
+  `inputs-*` upload of 12:07 Rome; still no `local-pos-*`.
+- **watch — the start position**: still 1 real start position; 52 of 43,024 positions from it, 2,610 from end
+  boards (142 and 1,594 last run).
+- **noted — 0 `ci-stuck-*` and 0 `local-slow-*`** since the previous run; arena 81 min (80).
+- **harmless — 65 Node DEP0005 `Buffer()` warnings**.
+
 ## night-46646901531 — 1 Dec, 13:31–14:55 (Rome), started by hand
 
 Built 8488a7d (hand traps with ATK). Cancelled in the gate; nothing built, nothing kept, no `next` job.
