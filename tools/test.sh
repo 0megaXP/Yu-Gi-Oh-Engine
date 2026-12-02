@@ -149,6 +149,20 @@ grep -q "^  > P0 idle: " "$OUT/dd_reset.txt"
 echo "== self-play games cut at the turn limit are counted"
 printf '%s\n' '{"g":"a","z0":1,"fin":1,"arch":[98]}' '{"g":"b","z0":0.5,"fin":0,"arch":[98]}' > "$OUT/games.jsonl"
 python3 tools/ml/turn_cap.py "$OUT/games.jsonl" | grep -q "^turn limit: 1 of 2 games cut"
+printf '%s\n' '{"g":"c","z0":0.7,"fin":0,"arch":[98],"turns":12,"lp":[8000,3500],"last":["turn 12 P0 idle: End Turn"]}' >> "$OUT/games.jsonl"
+python3 tools/ml/turn_cap.py "$OUT/games.jsonl" > "$OUT/turn_cap.txt"
+grep -q "^turn limit: 2 of 3 games cut" "$OUT/turn_cap.txt"
+grep -q "lowest LP 2001-4000 1" "$OUT/turn_cap.txt"
+grep -q "^    turn 12 P0 idle: End Turn" "$OUT/turn_cap.txt"
+echo "== self-play logs a game cut at the turn limit with its last moves"
+build/ygoe-cli selfplay examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
+  --games 2 --iterations 30 --turns 3 --seed 5 --games-out "$OUT/cut_games.jsonl" --out "$OUT/cut_pos.jsonl" > /dev/null 2>&1
+python3 - "$OUT/cut_games.jsonl" <<'PY'
+import json, sys
+g = [json.loads(l) for l in open(sys.argv[1])]
+assert g and all(d["fin"] == 1 or (d["last"] and len(d["last"]) <= 30 and "lp" in d) for d in g), g
+print(len(g), "games logged,", sum(d["fin"] == 0 for d in g), "cut")
+PY
 echo "== self-play from a real end board: the format deck that left it goes first"
 build/ygoe-cli selfplay examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
   --games 1 --iterations 40 --turns 3 --boards examples/end_board_matching.jsonl --board-share 1 --out "$OUT/board_pos.jsonl" > "$OUT/board_sp.txt" 2>&1

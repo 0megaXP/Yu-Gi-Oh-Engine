@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <thread>
 
 #include <algorithm>
@@ -74,7 +75,7 @@ Game play_game(const CardDB& db, ScriptCache& scripts, const Deck& d0, const Dec
 	const int last_turn = std::max(pc.max_turns - pc.turn_offset, 4);
 	int guard = 0;
 	const auto t0 = std::chrono::steady_clock::now();
-	std::vector<std::string> recent;  // the last moves, kept for a game that runs out of time
+	std::vector<std::string> recent;  // the last moves, kept for a game that runs out of time or is cut
 	// The watchdog: the Stop button, the game's time limit and a move running past move_limit
 	// cancel the bot's thinking (the checks between moves can't, while a move is being played),
 	// and the clock is reported from here, so it keeps moving.
@@ -161,7 +162,10 @@ Game play_game(const CardDB& db, ScriptCache& scripts, const Deck& d0, const Dec
 		g.winner = live.duel().winner();
 		g.z0 = g.winner == 0 ? 1.0 : g.winner == 1 ? 0.0 : 0.5;
 	} else {
-		// cut: the current evaluator's (and network's) win chance for player 0 there
+		// cut: the last moves are kept (the nightly game log shows what the bots were doing)
+		if(g.last_moves.empty())
+			g.last_moves.assign(recent.end() - std::min<std::ptrdiff_t>(kCutMoves, static_cast<std::ptrdiff_t>(recent.size())), recent.end());
+		// the current evaluator's (and network's) win chance for player 0 there
 		Evaluator ev(db, pc.start ? pc.start->decks[0] : d0, pc.start ? pc.start->decks[1] : d1);
 		ev.set_value_net(db.value_net());
 		Board bb = b;

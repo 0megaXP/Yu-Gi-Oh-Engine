@@ -531,7 +531,16 @@ int run_selfplay(const std::vector<std::string>& decks_paths, const CardDB& db, 
 					}
 					*games_out << "]";
 				}
-				*games_out << "]}\n";
+				*games_out << "]";
+				if(!g.finished) {
+					// a game cut at the turn limit: where it stood and its last moves (tools/ml/turn_cap.py)
+					*games_out << ",\"turns\":" << g.turns << ",\"lp\":[" << g.lp[0] << "," << g.lp[1] << "],\"last\":[";
+					const size_t from = g.last_moves.size() > static_cast<size_t>(kCutMoves) ? g.last_moves.size() - kCutMoves : 0;
+					for(size_t i = from; i < g.last_moves.size(); ++i)
+						*games_out << (i > from ? "," : "") << json::quote(g.last_moves[i]);
+					*games_out << "]";
+				}
+				*games_out << "}\n";
 				games_out->flush();
 			}
 			const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

@@ -64,6 +64,8 @@ struct PlayConfig {
 	int threads = 0;
 };
 
+constexpr int kCutMoves = 30;
+
 struct Game {
 	int winner = -1;     // 0 / 1, -1 draw or cut
 	bool finished = false;
@@ -74,7 +76,9 @@ struct Game {
 	bool timed_out = false;  // cut by PlayConfig::max_seconds
 	bool slow_move = false;  // a move was cancelled by PlayConfig::move_limit
 	int moves = 0;
-	std::vector<std::string> last_moves;  // timed out or a slow move: the game's last moves (who, what)
+	// timed out or a slow move: the game's last moves (who, what); cut at the turn limit: the last
+	// kCutMoves of them
+	std::vector<std::string> last_moves;
 	std::string replay;  // timed out or a slow move: the game as a replay ({"setup", "responses"})
 };
 
