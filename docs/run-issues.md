@@ -17,6 +17,50 @@ starts the next one as it ends, waiting until 5 h 45 min after its start; the ho
 
 ---
 
+## night-46864517347 — 2 Dec, 11:46–17:13 (Rome), started by the previous run
+
+Built def436d (learned night-46817669312; includes 1eb6661 judge each game in a child process, 1b994cb rules core
+patch 0006, c8f86b7 real players' moves weighted like the searches). Success; kept 479264e (non-engine values, end
+boards, evaluator settings rejected; no part won the arena); publish ran (46923396099); `next` started
+night-46923435788 at once (it builds 479264e, with 5dcc97a's turn-limit logging).
+
+- **noted — the followall segmentation faults are gone** (open since 1 Dec 19:57): all 24 follow shards finished,
+  "0 games crashed while judging" in every one (13 of 24 crashed last run). 1eb6661/1b994cb did it.
+- **noted — real players' moves judged are back to full**: 111,620 judged, 61,137 examples (average weight
+  0.84–0.87) in 24 shards (3,232 / 1,683 in 6 shards last run); 61,169 real players' moves as policy examples in
+  training (40,473). Human log loss 0.934 → 0.561.
+- **watch — follow re-followed every game** (0 of 5,699 from the cache, 107 min; 53.5 last run): the cache key
+  hashes engine/src, changed by 1b994cb. All 5,699 games followed (2,966), 74,444 positions (41,160 + 19,354 from
+  the app), 794 to the end (379), 33.4% of moves followed (32.7%); stops mostly in turns 1–2 ("the game went
+  differently" 3,055, "too many tries" 1,418). Beside self-play, so the run wasn't longer; 5dcc97a changes
+  engine/src again, so the next run will likely miss the cache too.
+- **noted — the self-play policy log loss barely moved**: 1.083 → 1.086 (+0.003; +0.013 last run), within the
+  0.01 c8f86b7 allows; overall 1.058 → 0.998. The new policy went to the arena: 0.518 ± 0.053 after 1 run.
+- **by design — arena**: evaluator settings `hand_trap_prior` 5 rejected, 0.490 ± 0.025 after 4 runs (120 pairs;
+  0.567 tonight on 20 pairs), remembered in data/eval_params.rejected.json; non-engine timing rejected, 0.489 ±
+  0.022 after 4 runs (160 pairs; 0.501 tonight). New and pending after 1 run (40 pairs each): value network 0.514
+  ± 0.039, at half strength 0.544 ± 0.041, move policy 0.518 ± 0.053. Arena 105 min (95).
+- **noted — 7.6% of games cut at the turn limit** (68 of 895; 9.9% last run), down after three runs up:
+  Tri-Brigade 12.0% (16.5%), Unchained 12.0% (11.8%), Toon 11.3% (16.5%), Ryzeal 8.6% (11.4%), Elfnote 7.8%
+  (8.4%). Built before 5dcc97a, so no "where the games stood" lines yet.
+- **watch — going second never won for three decks, second run in a row**: Toon 0 of 57 going-second pieces in a
+  line that won (0 of 63), Tri-Brigade Toon 0 of 66 (0 of 66), Unchained 0 of 45 (0 of 45); Radiant Typhoon 9 of
+  45 (11 of 58); Ryzeal Toon better, 25 of 59 (9 of 65).
+- **noted — no new real end boards**: 1,919 (+0; +1 last run). data/end_boards.jsonl was still committed,
+  rewritten from tonight's re-follow under the new engine.
+- **watch — `local-slow-*` uploads up**: 22 during the run (12 last run), 82 games (34), all `timed_out` after
+  112–243 moves in turns 2–11; none stuck or slow; 0 `ci-stuck-*`. The app's deck learning seems to be running
+  around the clock (one upload every 15 min).
+- **watch — ml-data growing**: 171 assets at build, 245 now (180 last run). `local-slow-*` (46) and `ci-stuck-*`
+  (33) are never packed or pruned; at ~22 `local-slow-*` a run that is roughly 100 a day toward the 1,000 limit.
+- **noted — format decks**: the same eight as last run. Shared pool 28,232 pieces (964 found this run, 78
+  beaten); the app's copy 8,874 (8,745). 65 `local-pos-*`/`local-pol-*` uploads used (1,182 games, 47,442
+  positions, 25,957 policy examples; 25 uploads last run) and 2 simulator starts (32 moves). Value network
+  learned card values again (`card_weights` 49,431; 40,143), validation 0.548 (0.547), layers only 0.554.
+- **watch — the hourly backup never fired during the run**: no `schedule` run in its 5 h 27 min (one last run).
+  The chain works (next run dispatched 3 s before this one ended).
+- **harmless — 65 Node DEP0005 `Buffer()` warnings**.
+
 ## night-46817669312 — 2 Dec, 06:30–11:46 (Rome), started by the previous run
 
 Built 9776479 (learned night-46776659684; no engine change). Success; kept def436d (non-engine values, end
