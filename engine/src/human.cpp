@@ -12,6 +12,8 @@
 #include "live.h"
 #include "policy.h"
 #include "search.h"
+#include "nonengine.h"
+#include "teach.h"
 #include "ocgapi_constants.h"
 
 namespace ygoe {
@@ -58,6 +60,9 @@ std::vector<std::string> human_examples(const CardDB& db, ScriptCache& scripts, 
 	const Policy features(db);
 	const auto t0 = std::chrono::steady_clock::now();
 	auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+	TeachRecorder teach;  // moves the engine rates far below its own: positions to ask Filippo (teach.h)
+	std::vector<std::string> recent;
+	size_t at = 0;
 	for(const auto& step : steps) {
 		if(!step.top && !live.duel().ended()) {
 			const Decision d = live.duel().decision();
@@ -83,6 +88,8 @@ std::vector<std::string> human_examples(const CardDB& db, ScriptCache& scripts, 
 					auto it = by_label.find(d.options[chosen].label);
 					if(best >= 0 && it != by_label.end() && it->second->visits > 0) {
 						const double gap = std::max(0.0, best - it->second->mean);
+						if(cfg.teach)
+							teach.on_human(live, d, so, d.options[chosen].label, gap, recent, at);
 						const double w = human_weight(gap);
 						const PolicyContext c{live.duel().turn_player(), live.steps_this_turn(), live.duel().chain_depth()};
 						std::ostringstream o;
@@ -115,8 +122,37 @@ std::vector<std::string> human_examples(const CardDB& db, ScriptCache& scripts, 
 				}
 			}
 		}
+		if(!step.top && !live.duel().ended()) {
+			const Decision& d = live.duel().decision();
+			for(const auto& o : d.options)
+				if(o.response == step.answer) {
+					recent.push_back("turn " + std::to_string(live.duel().turn()) + " P" + std::to_string(d.player) + " " +
+					                 decision_name(d.type) + ": " + o.label);
+					break;
+				}
+			if(recent.size() > 6)
+				recent.erase(recent.begin());
+		}
 		if(!live.apply_step(step))
 			break;
+		++at;
+	}
+	if(cfg.teach) {
+		const auto cands = teach.finish(2);
+		if(!cands.empty()) {
+			Deck dk[2];
+			for(int p = 0; p < 2; ++p) {
+				dk[p].main = setup.players[p].main;
+				dk[p].main.insert(dk[p].main.end(), setup.players[p].hand.begin(), setup.players[p].hand.end());
+				dk[p].extra = setup.players[p].extra;
+			}
+			const std::string names[2] = {"", ""};
+			const int arch[2] = {static_cast<int>(archetype_key(db, dk[0])), static_cast<int>(archetype_key(db, dk[1]))};
+			const std::string replay = "{\"setup\":" + setup_to_json(setup) + ",\"responses\":" + replay_steps_json(steps) + "}";
+			out.push_back(teach_game_line(game, replay, names, arch, cands));
+			if(cfg.on_example)
+				cfg.on_example(out.back());
+		}
 	}
 	return done();
 }

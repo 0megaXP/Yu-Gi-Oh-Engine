@@ -56,6 +56,7 @@ int run_selfplay(const std::vector<std::string>& decks, const CardDB& db, Script
 int run_arena(const std::vector<std::string>& decks, const CardDB& db, ScriptCache& scripts,
               const std::map<std::string, std::string>& opt);
 int run_netcheck(const std::string& net, const std::string& positions);
+int run_teach(const std::vector<std::string>& args, const CardDB& db, ScriptCache& scripts, const std::map<std::string, std::string>& opt);
 int run_library(const std::string& deck, const CardDB& db, ScriptCache& scripts, const std::map<std::string, std::string>& opt);
 int run_pool_merge(const std::vector<std::string>& files, const CardDB& db, const std::map<std::string, std::string>& opt);
 int run_policy_train(const std::vector<std::string>& files, const CardDB& db, const std::map<std::string, std::string>& opt);
@@ -359,6 +360,7 @@ int main(int argc, char** argv) {
 		std::unique_ptr<ScriptCache> ex_scripts;
 		HumanExampleConfig hc;
 		hc.game_seconds = std::stod(a.get("example-seconds", "30"));
+		hc.teach = true;  // also positions to ask Filippo about ({"kind":"qgame"}, teach.h)
 		// at most this long on examples in all (seconds); the games after are followed without them,
 		// and a "hexdone" line marks the games that got theirs (follow_cache.py follows the others
 		// again next run)
@@ -475,6 +477,7 @@ int main(int argc, char** argv) {
 		const auto t0 = std::chrono::steady_clock::now();
 		HumanExampleConfig hc;
 		hc.game_seconds = std::stod(a.get("example-seconds", "30"));
+		hc.teach = true;  // also positions to ask Filippo about ({"kind":"qgame"}, teach.h)
 		int games = 0, bad = 0, starts = 0, examples = 0, judged = 0;
 		std::set<std::string> seen;
 		std::string line;
@@ -531,6 +534,10 @@ int main(int argc, char** argv) {
 		return out.rfind("{\"error\"", 0) == 0 ? 1 : 0;
 	}
 	ScriptCache scripts(a.get("scripts", "third_party/CardScripts"));
+	if(cmd == "teach") {
+		// ygoe-cli teach answers|check|show <queue.json> ...: Filippo's answers to the queue (teach.h)
+		return run_teach(std::vector<std::string>(a.pos.begin() + 1, a.pos.end()), db, scripts, a.opt);
+	}
 	if(cmd == "netcheck") {
 		if(a.pos.size() < 3)
 			return usage();

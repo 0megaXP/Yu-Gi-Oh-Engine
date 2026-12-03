@@ -14,7 +14,8 @@ Targets are TD(lambda): a position's target blends the result with the current n
 estimates at the later positions of the same game (from the same side), weighted
 (1 - lambda) * lambda^(k-1) for the position k steps later and the rest on the result. So an early
 position that was fine is not marked "lost" because of a misplay much later. lambda = 1 is the
-plain result. Positions of real games (`"src":"replay"`) count 3 times; those of games cut at the
+plain result. Positions of real games (`"src":"replay"`) count 3 times, those after one of
+Filippo's answers to the Teach queue (`"src":"teach"`, engine/src/teach.h) 5 times; those of games cut at the
 turn limit (`"fin":0`: labelled with the evaluator's win chance, not a result) half.
 
 Card features (B1, engine/src/valuenet.h "cards"): each position also lists its cards (`c`: hashed
@@ -40,6 +41,10 @@ T = 2.5  # the evaluator's temperature: score = sigmoid(raw / T)
 
 CARD_DIM = 1 << 18  # Evaluator::kCardFeatureDim
 
+
+
+# how many times a position counts, by where it comes from
+SRC_WEIGHT = {"replay": 3.0, "teach": 5.0}
 
 def load(paths):
     from array import array
@@ -75,7 +80,7 @@ def load(paths):
                 S.append((g, me, i))
                 # real games count 3 times; a game cut at the turn limit half (its label is the
                 # evaluator's own estimate, not a result: the network would learn to agree with it)
-                W.append((3.0 if d.get("src") == "replay" else 1.0) * (0.5 if d.get("fin") == 0 else 1.0))
+                W.append(SRC_WEIGHT.get(d.get("src"), 1.0) * (0.5 if d.get("fin") == 0 else 1.0))
                 cidx.extend(d.get("c") or [])
                 cptr.append(len(cidx))
     if not F:

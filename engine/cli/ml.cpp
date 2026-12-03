@@ -75,6 +75,7 @@
 #include "reference.h"
 #include "side.h"
 #include "selfplay.h"
+#include "teach.h"
 #include "valuenet.h"
 
 namespace ygoe {
@@ -399,6 +400,13 @@ int run_selfplay(const std::vector<std::string>& decks_paths, const CardDB& db, 
 	}
 	const double board_share = board_starts.empty() ? 0.0 : std::stod(get("board-share", "0.15"));
 	std::ofstream out(get("out", "positions.jsonl"), std::ios::app);
+	// --queue-out FILE: positions to ask Filippo about ({"kind":"qgame"} lines, teach.h), from a
+	// --queue-share of the games (default all)
+	std::unique_ptr<std::ofstream> queue_out;
+	if(opt.count("queue-out"))
+		queue_out = std::make_unique<std::ofstream>(opt.at("queue-out"), std::ios::app);
+	const double queue_share = std::stod(get("queue-share", "1"));
+	int queued = 0;
 	std::unique_ptr<std::ofstream> pol_out;
 	if(opt.count("policy-out"))
 		pol_out = std::make_unique<std::ofstream>(opt.at("policy-out"), std::ios::app);
@@ -502,8 +510,19 @@ int run_selfplay(const std::vector<std::string>& decks_paths, const CardDB& db, 
 					pos.push_back({base.features(b, me, next, ev.value), ev.raw, me, b.turn, base.card_ids(b, me)});
 				}
 			};
+			// positions to ask Filippo about (teach.h), from a share of the normal games
+			TeachRecorder teach;
+			if(queue_out && !gpc.start && std::uniform_real_distribution<double>(0, 1)(rng) < queue_share)
+				gpc2.teach = &teach;
 			Game g = play_game(db, scripts, d0, d1, gseed, gpc2, b0, b1, record, hook, &current);
 			written += write_positions(out, pos, g, gid, src);
+			if(queue_out && !g.teach.empty()) {
+				const std::string names[2] = {d0.name, d1.name};
+				const int arch[2] = {static_cast<int>(archetype_key(db, d0)), static_cast<int>(archetype_key(db, d1))};
+				*queue_out << teach_game_line(gid, g.full_replay, names, arch, g.teach) << "\n";
+				queue_out->flush();
+				queued += static_cast<int>(g.teach.size());
+			}
 			if(ne_out) {
 				for(const auto& c : chances) {
 					*ne_out << "{\"g\":" << json::quote(gid) << ",\"z\":" << (c.player == 0 ? g.z0 : 1.0 - g.z0) << ",\"u\":" << (c.used ? 1 : 0)
@@ -634,6 +653,8 @@ int run_selfplay(const std::vector<std::string>& decks_paths, const CardDB& db, 
 	std::printf("%d positions written", written);
 	if(pol_out)
 		std::printf(", %d policy examples", examples);
+	if(queue_out)
+		std::printf(", %d positions to ask about", queued);
 	std::printf("\n");
 	return 0;
 }
@@ -1036,6 +1057,99 @@ int run_netcheck(const std::string& net_path, const std::string& positions) {
 		std::printf("%.6f\n", net.correction(f, c));
 	}
 	return 0;
+}
+
+
+// ygoe-cli teach answers|check|show (teach.h):
+//   answers <queue.json> <answers.jsonl>... [--examples F] [--positions F] [--value-iterations 600]
+//   check <queue.json> <answers.jsonl>... [--net F] [--policy F] [--vs-net F --vs-policy F]
+//         [--iterations 200] [--max 150] [--held-out] [--out F]: how many answered positions each bot gets right
+//   show <queue.json> <id>: the item's position rebuilt, and its answers
+int run_teach(const std::vector<std::string>& args, const CardDB& db, ScriptCache& scripts, const Opts& opt) {
+	auto get = [&](const std::string& k, const std::string& def) { return opt_get(opt, k, def); };
+	if(args.size() < 2) {
+		std::fprintf(stderr, "usage: ygoe-cli teach answers|check|show <queue.json> ...\n");
+		return 2;
+	}
+	std::string err;
+	const json::Value queue = json::Value::parse(read_file(args[1]), &err);
+	if(!queue.is_object()) {
+		std::fprintf(stderr, "%s: %s\n", args[1].c_str(), err.empty() ? "not a queue" : err.c_str());
+		return 1;
+	}
+	std::vector<json::Value> answers;
+	for(size_t i = 2; i < args.size(); ++i) {
+		std::ifstream f(args[i]);
+		std::string line;
+		while(std::getline(f, line))
+			if(!line.empty())
+				answers.push_back(json::Value::parse(line));
+	}
+	if(args[0] == "answers") {
+		std::unique_ptr<std::ofstream> ex, pos;
+		if(opt.count("examples"))
+			ex = std::make_unique<std::ofstream>(opt.at("examples"), std::ios::app);
+		if(opt.count("positions"))
+			pos = std::make_unique<std::ofstream>(opt.at("positions"), std::ios::app);
+		const TeachAnswerStats st = teach_answers(db, scripts, queue, answers, ex.get(), pos.get(), std::stoi(get("value-iterations", "600")));
+		for(const auto& e : st.errors)
+			std::printf("  %s\n", e.c_str());
+		std::printf("Filippo's answers: %d (%d skipped or not rebuilt), %d policy examples, %d value positions\n", st.answers, st.skipped,
+		            st.examples, st.positions);
+		return 0;
+	}
+	if(args[0] == "check") {
+		const int iterations = std::stoi(get("iterations", "200")), max = std::stoi(get("max", "150"));
+		const bool held = opt.count("held-out") > 0;
+		auto run = [&](const std::string& net, const std::string& pol, const char* name) {
+			std::string e;
+			auto n = net_from(net, db, e);
+			auto p = policy_from(pol, "", db);
+			const TeachCheck tc = teach_check(db, scripts, queue, answers, n, p, iterations, max, held);
+			std::printf("%s bot: %d of %d answered positions picked as Filippo did (held-out fifth: %d of %d)\n", name, tc.matched, tc.checked,
+			            tc.held_out_matched, tc.held_out);
+			std::ostringstream o;
+			o << "{\"checked\":" << tc.checked << ",\"matched\":" << tc.matched << ",\"held_out\":" << tc.held_out
+			  << ",\"held_out_matched\":" << tc.held_out_matched << "}";
+			return o.str();
+		};
+		std::string out = "{\"new\":" + run(get("net", ""), get("policy", ""), "new");
+		if(opt.count("vs-net") || opt.count("vs-policy"))
+			out += ",\"old\":" + run(get("vs-net", ""), get("vs-policy", ""), "current");
+		out += "}";
+		if(opt.count("out"))
+			std::ofstream(opt.at("out")) << out << "\n";
+		std::printf("%s\n", out.c_str());
+		return 0;
+	}
+	if(args[0] == "show" && args.size() >= 3) {
+		const std::string id = args[2];
+		for(const auto& it : queue["items"].items()) {
+			if(it["id"].str() != id)
+				continue;
+			const json::Value& r = queue["games"][it["g"].str()];
+			DuelSetup setup;
+			std::vector<ReplayStep> steps;
+			if(!setup_from_json(r["setup"], setup, &err) || !replay_steps_from_json(r["responses"], steps, &err)) {
+				std::fprintf(stderr, "%s\n", err.c_str());
+				return 1;
+			}
+			LiveDuel live(db, scripts, setup, steps, static_cast<size_t>(it["to"].integer(0)));
+			if(!live.ok()) {
+				std::fprintf(stderr, "%s\n", live.error().c_str());
+				return 1;
+			}
+			const Decision& d = live.duel().decision();
+			std::printf("%s: turn %u, P%d %s\n", id.c_str(), live.duel().turn(), int(d.player), decision_name(d.type));
+			for(const auto& o : d.options)
+				std::printf("  %s%s\n", o.label.c_str(), o.label == it["pick"].str() ? "   <- engine" : "");
+			return 0;
+		}
+		std::fprintf(stderr, "no item %s\n", id.c_str());
+		return 1;
+	}
+	std::fprintf(stderr, "usage: ygoe-cli teach answers|check|show <queue.json> ...\n");
+	return 2;
 }
 
 }  // namespace ygoe

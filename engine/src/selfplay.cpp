@@ -1,4 +1,5 @@
 #include "selfplay.h"
+#include "teach.h"
 
 #include <algorithm>
 #include <atomic>
@@ -71,13 +72,18 @@ Game play_game(const CardDB& db, ScriptCache& scripts, const Deck& d0, const Dec
 		live.set_nonengine_exploration(pc.ne_explore, pc.ne_hook);
 	if(pc.explore > 0)
 		live.set_exploration(pc.explore, pc.explore_moves);
-	if(hook)
-		live.set_search_hook(hook);
 	const int last_turn = std::max(pc.max_turns - pc.turn_offset, 4);
 	int guard = 0;
 	const auto t0 = std::chrono::steady_clock::now();
 	std::vector<std::string> recent;  // the last moves, kept for a game that runs out of time or is cut
 	std::map<std::string, std::pair<int, double>> spent;  // thinking time by kind of decision
+	if(hook || pc.teach)
+		live.set_search_hook([&](const Decision& d, const SearchOutput& so) {
+			if(hook)
+				hook(d, so);
+			if(pc.teach && !pc.start)
+				pc.teach->on_search(live, d, so, recent);
+		});
 	// The watchdog: the Stop button, the game's time limit and a move running past move_limit
 	// cancel the bot's thinking (the checks between moves can't, while a move is being played),
 	// and the clock is reported from here, so it keeps moving.
@@ -168,6 +174,11 @@ Game play_game(const CardDB& db, ScriptCache& scripts, const Deck& d0, const Dec
 		dog.join();
 	g.slow_move = slow.load();
 	g.seconds = std::chrono::duration<double>(Clk::now() - t0).count();
+	if(pc.teach && !pc.start) {
+		g.teach = pc.teach->finish(2);
+		if(!g.teach.empty())
+			g.full_replay = replay_json();
+	}
 	if(g.timed_out || g.slow_move || guard >= 4000) {
 		g.last_moves = std::move(recent);
 		g.replay = replay_json();

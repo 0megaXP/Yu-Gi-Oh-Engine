@@ -33,6 +33,9 @@ struct HumanExampleConfig {
 	int max_decisions = 80;        // per game
 	int threads = 1;
 	int players = 3;               // whose decisions: bit 0 player 0, bit 1 player 1
+	// also a {"kind":"qgame"} line (teach.h) with up to 2 moves the engine rated 0.1 or more below
+	// its own, as positions to ask Filippo about
+	bool teach = false;
 	// called with each example as it's made (besides the returned list)
 	std::function<void(const std::string&)> on_example;
 };

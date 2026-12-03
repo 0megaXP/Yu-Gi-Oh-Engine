@@ -63,6 +63,7 @@ add_library(ygoe STATIC
   engine/src/explain.cpp
   engine/src/api.cpp
   engine/src/human.cpp
+  engine/src/teach.cpp
   engine/src/eval_params.cpp)
 target_include_directories(ygoe PUBLIC engine/src)
 target_link_libraries(ygoe PUBLIC ocgcore)

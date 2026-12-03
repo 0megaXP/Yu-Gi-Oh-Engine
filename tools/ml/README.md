@@ -60,6 +60,32 @@ follow cache with the positions, so every game teaches every run. The new policy
 it predicts the held-out real moves no worse and the held-out searches at most 0.01 worse, and wins
 its arena test.
 
+## Teaching: Filippo's answers (`engine/src/teach.h`, `tools/ml/teach.py`)
+
+Positions where his judgement teaches the most go into a queue he answers one at a time in the
+app's Teach screen:
+
+- self-play (`--queue-out`, 30% of the games) and the followed real games (followall `--examples`)
+  record candidates (`{"kind":"qgame"}`: the game as a replay, and positions in it): **close**
+  (the search's two best answers within 0.03), **regret** (the decider's rating fell 0.25 or more
+  within 2 turns), **second** (turn 2's first Main Phase 1 play), **handtrap** (a hand trap could
+  be used, Set or summoned), **human** (a real player's move rated 0.1 or more below the engine's);
+- the train job's "Teach queue" step (`teach.py build`) adds about 30 a run to
+  `review-queue.json.gz` on ml-data (close 30%, regret 25%, second 20%, handtrap 15%, human 10%,
+  each scaled by how often he disagreed with the engine on that kind; one per game, none like one
+  already there; the newest 200 waiting, answered ones kept; `teach-focus.json` pins decks or
+  kinds);
+- the app uploads his answers as `review-answers-*.jsonl` (`{"id","label","also","skip","note","t"}`);
+  the train job packs them into `review-answers-all.jsonl`;
+- `ygoe-cli teach answers` turns each into a policy example at weight 10 (a real player's move at
+  full weight is 2; his aren't discounted by the engine's rating) and the position after it,
+  rated by a 600-iteration search, counted 5 times by `train.py`; a fifth of the positions (by
+  id) are held out;
+- `check.py`: a new network or policy that picks his answer on fewer positions than the current
+  one isn't tested in the arena; "matches Filippo" is the current bot on the held-out fifth.
+
+`ygoe-cli teach show <queue.json> <id>` rebuilds one position; `teach check` runs a bot on them.
+
 ## Evaluator settings (`engine/src/eval_params.h`)
 
 Settings of the hand-written evaluator that are tested like a learned part:

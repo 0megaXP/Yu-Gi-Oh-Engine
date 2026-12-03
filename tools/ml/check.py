@@ -4,7 +4,8 @@ current ones, the candidate folder for the arena (with the parts still being tes
 runs and the evaluator settings' proposal), candidate/changed.json and the `arena` output.
 
 usage: check.py   (in the train job's folder: report.json, policy_report.json, ne_report.json,
-                   new_*.json, pending/, data/, tools/ml/eval_params.json; $GITHUB_OUTPUT)
+                   new_*.json, pending/, data/, tools/ml/eval_params.json, teach/ (the Teach
+                   queue and Filippo's answers, optional), build/ygoe-cli; $GITHUB_OUTPUT)
 """
 import json, os, shutil
 r = json.load(open("report.json"))
@@ -20,6 +21,55 @@ print("move policy, validation log-loss:", p)
 t = json.load(open("ne_report.json"))
 ne_better = bool(t) and t["timing_logloss"] < t["base_logloss"] - 0.002
 print("non-engine timing, validation log-loss:", t)
+# Filippo's answers to the Teach queue (engine/src/teach.h; the train job's teach/ folder): a new
+# value network or policy that picks his answer on fewer of them than the current one isn't tested
+# (it would unlearn what he taught)
+import glob, subprocess
+answers = sorted(glob.glob("teach/answers/*.jsonl"))
+queue = "teach/review-queue.json"
+
+
+def teach_check(net, pol, vs_net, vs_pol):
+    if not answers or not os.path.exists(queue):
+        return None
+    cmd = ["build/ygoe-cli", "teach", "check", queue, *answers, "--net", net, "--policy", pol, "--vs-net", vs_net,
+           "--vs-policy", vs_pol, "--iterations", "150", "--max", "100", "--out", "teach_check.json"]
+    try:
+        subprocess.run(cmd, check=True, timeout=1800)
+        return json.load(open("teach_check.json"))
+    except (subprocess.SubprocessError, OSError, ValueError) as e:
+        print("teach check failed:", e)
+        return None
+
+
+cur_net = "data/value_net.json" if os.path.exists("data/value_net.json") else "none"
+cur_pol = "data/policy.json" if os.path.exists("data/policy.json") else "none"
+if pol_better:
+    c = teach_check(cur_net, "new_policy.json", cur_net, cur_pol)
+    if c and c["new"]["matched"] < c["old"]["matched"]:
+        pol_better = False
+        print(f"move policy: picks Filippo's answer on {c['new']['matched']} of {c['new']['checked']} positions, "
+              f"the current one on {c['old']['matched']}: not tested")
+if net_better:
+    c = teach_check("new_net.json", cur_pol, cur_net, cur_pol)
+    if c and c["new"]["matched"] < c["old"]["matched"]:
+        net_better = False
+        print(f"value network: picks Filippo's answer on {c['new']['matched']} of {c['new']['checked']} positions, "
+              f"the current one on {c['old']['matched']}: not tested")
+# the current bot on the held-out fifth of his answers (never trained on): "matches Filippo"
+if answers and os.path.exists(queue):
+    try:
+        out = subprocess.run(["build/ygoe-cli", "teach", "check", queue, *answers, "--net", cur_net, "--policy", cur_pol,
+                              "--iterations", "150", "--max", "100", "--held-out"], check=True, timeout=1800,
+                             capture_output=True, text=True).stdout
+        r = json.loads(out.strip().splitlines()[-1])["new"]
+        if r["held_out"]:
+            print(f"matches Filippo: {r['held_out_matched']} of {r['held_out']} held-out answered positions "
+                  f"({100 * r['held_out_matched'] / r['held_out']:.0f}%)")
+            os.makedirs("candidate", exist_ok=True)
+            json.dump(r, open("candidate/teach-match.json", "w"))
+    except (subprocess.SubprocessError, OSError, ValueError, IndexError, KeyError) as e:
+        print("matches Filippo: not measured:", e)
 # the candidate: what predicts better, the current one otherwise
 os.makedirs("candidate", exist_ok=True)
 if net_better:

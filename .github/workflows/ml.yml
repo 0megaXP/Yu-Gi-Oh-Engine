@@ -283,6 +283,7 @@ jobs:
               --turns "$TURNS" --seed "$seed" --libraries libs --bo3 1 --explore 0.25 --explore-moves 2 --ne-explore 0.15 $extra \
               --out "out/shard-${{ matrix.shard }}-$core.jsonl" --policy-out "out/policy-${{ matrix.shard }}-$core.pjsonl" \
               --ne-out "out/ne-${{ matrix.shard }}-$core.nejsonl" --games-out "out/games-${{ matrix.shard }}-$core.gjsonl" \
+              --queue-out "out/queue-${{ matrix.shard }}-$core.qjsonl" --queue-share 0.3 \
               > "out/log-${{ matrix.shard }}-$core.txt" 2>&1 &
           done
           wait || true
@@ -423,13 +424,35 @@ jobs:
           python3 tools/ml/end_boards.py --out candidate/end_boards.jsonl candidate/end_boards.jsonl app/starts.jsonl followed
           [ -s history/replays.jsonl ] || rm -f history/replays.jsonl
           ls -la history policy-history || true
+      - name: Filippo's answers to the Teach queue
+        run: |
+          # the queue of positions he answers in the app's Teach screen (engine/src/teach.h,
+          # tools/ml/teach.py) and his answers (review-answers-*.jsonl, uploaded by the app): each
+          # answer a policy example at weight 10 and a value position (x5), not discounted by the
+          # engine's rating
+          chmod +x build/ygoe-cli
+          mkdir -p teach/answers
+          gh release download ml-data --pattern 'review-queue.json.gz' --dir teach 2>/dev/null || true
+          gh release download ml-data --pattern 'review-answers-*.jsonl' --dir teach/answers 2>/dev/null || true
+          : > teach-moves.jsonl
+          : > teach-positions.jsonl
+          if [ -f teach/review-queue.json.gz ]; then
+            gunzip -kf teach/review-queue.json.gz
+            if ls teach/answers/*.jsonl > /dev/null 2>&1; then
+              timeout 1500 build/ygoe-cli teach answers teach/review-queue.json teach/answers/*.jsonl \
+                --examples teach-moves.jsonl --positions teach-positions.jsonl --value-iterations 600 \
+                | tee -a "$GITHUB_STEP_SUMMARY" || true
+            fi
+            python3 tools/ml/teach.py stats --queue teach/review-queue.json --answers teach/answers/*.jsonl \
+              | tee -a "$GITHUB_STEP_SUMMARY" || true
+          fi
       - name: Train the value network
         run: |
           python3 -m pip install --quiet --break-system-packages numpy scipy || sudo apt-get install -y python3-numpy python3-scipy
           shopt -s nullglob  # the first night has no history: the pattern must vanish, not stay as text
           init=""
           [ -f data/value_net.json ] && init="--init data/value_net.json"
-          python3 tools/ml/train.py "night-${{ github.run_id }}.jsonl" history/*.jsonl $init \
+          python3 tools/ml/train.py "night-${{ github.run_id }}.jsonl" history/*.jsonl teach-positions.jsonl $init \
             --out new_net.json --report report.json --id "night-${{ github.run_id }}"
       - name: Train the move policy
         run: |
@@ -449,7 +472,8 @@ jobs:
           mkdir -p candidate
           python3 tools/ml/night_report.py used candidate/local-used.json history policy-history sims || true
           echo "$(wc -l < human-moves.jsonl) real players' moves as policy examples" | tee -a "$GITHUB_STEP_SUMMARY"
-          build/ygoe-cli policy-train "policy-night-${{ github.run_id }}.jsonl" policy-history/*.jsonl human-moves.jsonl $init \
+          echo "$(wc -l < teach-moves.jsonl) of Filippo's answers as policy examples" | tee -a "$GITHUB_STEP_SUMMARY"
+          build/ygoe-cli policy-train "policy-night-${{ github.run_id }}.jsonl" policy-history/*.jsonl human-moves.jsonl teach-moves.jsonl $init \
             --out new_policy.json --report policy_report.json --epochs 4 || echo '{}' > policy_report.json
       - name: Non-engine timing and values
         run: |
@@ -464,6 +488,30 @@ jobs:
         id: check
         run: |
           python3 tools/ml/check.py
+      - name: The Teach queue for the app
+        if: always()
+        run: |
+          # about 30 new positions from tonight's self-play and followed games, the answered ones
+          # kept, the newest 200 waiting (tools/ml/teach.py); the answers packed into one file
+          shopt -s nullglob
+          gh release download ml-data --pattern 'teach-focus.json' --dir teach 2>/dev/null || true
+          q=""
+          [ -f teach/review-queue.json ] && q="--queue teach/review-queue.json"
+          f=""
+          [ -f teach/teach-focus.json ] && f="--focus teach/teach-focus.json"
+          if python3 tools/ml/teach.py build tonight/*.qjsonl followed/hex-*.jsonl $q --answers teach/answers/*.jsonl $f \
+              --out review-queue.json.gz | tee -a "$GITHUB_STEP_SUMMARY"; then
+            gh release upload ml-data review-queue.json.gz --clobber || true
+          fi
+          answers=(teach/answers/*.jsonl)
+          if [ ${#answers[@]} -gt 1 ]; then
+            cat "${answers[@]}" > review-answers-all.jsonl
+            if gh release upload ml-data review-answers-all.jsonl --clobber; then
+              for a in "${answers[@]}"; do
+                [ "$(basename "$a")" = review-answers-all.jsonl ] || gh release delete-asset ml-data "$(basename "$a")" -y || true
+              done
+            fi
+          fi
       - name: Store this run's data (last 20 runs of positions, 6 of policy examples)
         if: always()
         run: |

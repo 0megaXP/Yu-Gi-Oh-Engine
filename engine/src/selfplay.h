@@ -12,6 +12,7 @@
 
 #include "deck.h"
 #include "live.h"
+#include "teach.h"
 
 namespace ygoe {
 
@@ -62,6 +63,9 @@ struct PlayConfig {
 	std::function<void(const std::string& replay)> on_stuck;
 	// Search threads for the bots (0: the default, every core up to 8).
 	int threads = 0;
+	// Positions to ask Filippo about (teach.h): the game's searches are watched, the candidates
+	// kept in Game::teach (not for games from a start position). Null: none.
+	class TeachRecorder* teach = nullptr;
 };
 
 constexpr int kCutMoves = 30;
@@ -92,6 +96,9 @@ struct Game {
 	// kCutMoves of them
 	std::vector<std::string> last_moves;
 	std::string replay;  // timed out or a slow move: the game as a replay ({"setup", "responses"})
+	// PlayConfig::teach: the positions kept (teach.h), and the whole game as a replay for them
+	std::vector<struct TeachCandidate> teach;
+	std::string full_replay;
 };
 
 // The search threads training uses: every core but one (Windows stays responsive, the computer
