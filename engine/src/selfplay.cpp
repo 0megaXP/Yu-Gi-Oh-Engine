@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <map>
 #include <thread>
 
 #include <algorithm>
@@ -76,6 +77,7 @@ Game play_game(const CardDB& db, ScriptCache& scripts, const Deck& d0, const Dec
 	int guard = 0;
 	const auto t0 = std::chrono::steady_clock::now();
 	std::vector<std::string> recent;  // the last moves, kept for a game that runs out of time or is cut
+	std::map<std::string, std::pair<int, double>> spent;  // thinking time by kind of decision
 	// The watchdog: the Stop button, the game's time limit and a move running past move_limit
 	// cancel the bot's thinking (the checks between moves can't, while a move is being played),
 	// and the clock is reported from here, so it keeps moving.
@@ -135,9 +137,25 @@ Game play_game(const CardDB& db, ScriptCache& scripts, const Deck& d0, const Dec
 		const uint8_t who = d.player;
 		const char* type = decision_name(d.type);
 		const uint32_t turn = live.duel().turn();
+		std::string what = type;
+		{
+			uint32_t one = 0;
+			bool same = true;
+			for(const auto& o : d.options)
+				if(o.code) {
+					same = same && (!one || o.code == one);
+					one = o.code;
+				}
+			if(one && same)
+				what += std::string(": ") + db.name(one);
+		}
 		move_t0 = ms();
 		cancelled = false;
+		const auto m0 = Clk::now();
 		const std::string label = live.bot_move(BotLevel::Normal);
+		auto& sp = spent[what];
+		++sp.first;
+		sp.second += std::chrono::duration<double>(Clk::now() - m0).count();
 		if(label.empty())
 			break;
 		++g.moves;
@@ -149,6 +167,7 @@ Game play_game(const CardDB& db, ScriptCache& scripts, const Deck& d0, const Dec
 	if(dog.joinable())
 		dog.join();
 	g.slow_move = slow.load();
+	g.seconds = std::chrono::duration<double>(Clk::now() - t0).count();
 	if(g.timed_out || g.slow_move || guard >= 4000) {
 		g.last_moves = std::move(recent);
 		g.replay = replay_json();
@@ -162,6 +181,12 @@ Game play_game(const CardDB& db, ScriptCache& scripts, const Deck& d0, const Dec
 		g.winner = live.duel().winner();
 		g.z0 = g.winner == 0 ? 1.0 : g.winner == 1 ? 0.0 : 0.5;
 	} else {
+		g.why = g.stopped ? "stopped" : g.slow_move ? "slow" : g.timed_out ? "time" : guard > 4000 ? "moves" : "turns";
+		for(const auto& [what, v] : spent)
+			g.spent.push_back({what, v.first, v.second});
+		std::sort(g.spent.begin(), g.spent.end(), [](const Game::Spent& a, const Game::Spent& b) { return a.seconds > b.seconds; });
+		if(g.spent.size() > 3)
+			g.spent.resize(3);
 		// cut: the last moves are kept (the nightly game log shows what the bots were doing)
 		if(g.last_moves.empty())
 			g.last_moves.assign(recent.end() - std::min<std::ptrdiff_t>(kCutMoves, static_cast<std::ptrdiff_t>(recent.size())), recent.end());

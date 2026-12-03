@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Self-play games cut at the turn limit: neither bot won in time (both decks bricked, or a bot
-that keeps passing). Cut games are scored by the evaluator's win chance, not a result, so a deck
-cut often has a win rate that says little.
+"""Self-play games cut without a winner: at the turn limit (both decks bricked, a bot that keeps
+passing), at the game's time limit (15 minutes: turns the bots think through very slowly) or at
+4000 moves. Cut games are scored by the evaluator's win chance, not a result, so a deck cut often
+has a win rate that says little.
 
 usage: turn_cap.py <games.jsonl[.gz]> [...] [--cards data/cards.tsv]
 
 Prints the share of games cut, and the archetypes cut most often (share of their own games). For
-games logged with where they stood when cut ("lp", "last": the last moves, written by self-play
-since 2 Dec), also how far the Life Points had moved, and the last moves of the cut games of the
-archetype cut most often (a few games).
+games logged with why they were cut ("why", since 3 Dec), how many for each reason, and what took
+the bots' thinking time in them ("spent": kinds of decision, the card when they're about one
+card). For games logged with where they stood ("lp", "last": the last moves, since 2 Dec), how far
+the Life Points had moved, and the last moves of the cut games of the archetype cut most often.
 """
 import collections
 import gzip
@@ -69,14 +71,30 @@ def main():
         except OSError:
             continue
     if not total:
-        print("turn limit: no games")
+        print("cut without a winner: no games")
         return
     names = archetype_names(cards)
-    print(f"turn limit: {cut} of {total} games cut without a winner ({100 * cut / total:.1f}%)")
+    print(f"cut without a winner: {cut} of {total} games ({100 * cut / total:.1f}%)")
     worst = sorted((a for a in games if games[a] >= 20), key=lambda a: cuts[a] / games[a], reverse=True)[:5]
     for a in worst:
         if cuts[a]:
             print(f"  {names.get(a, hex(a))}: {cuts[a]} of {games[a]} games ({100 * cuts[a] / games[a]:.1f}%)")
+    whys = collections.Counter(d.get("why") or "not recorded" for d in cut_games)
+    if any(k != "not recorded" for k in whys):
+        label = {"turns": "turn limit", "time": "time limit (15 min)", "moves": "4000 moves", "stopped": "stopped",
+                 "slow": "a move cancelled"}
+        print("  why: " + ", ".join(f"{label.get(k, k)} {v}" for k, v in whys.most_common()))
+        spent, total_s = collections.defaultdict(lambda: [0, 0.0]), 0.0
+        for d in cut_games:
+            total_s += d.get("secs") or 0
+            for what, n, secs in d.get("spent") or []:
+                spent[what][0] += n
+                spent[what][1] += secs
+        if total_s > 0:
+            print(f"  thinking time in the cut games ({total_s / 60:.0f} min), the kinds of decision taking most:")
+            for what, (n, secs) in sorted(spent.items(), key=lambda kv: -kv[1][1])[:6]:
+                print(f"    {what}: {secs / 60:.1f} min in {n} decisions ({100 * secs / total_s:.0f}%, "
+                      f"{secs / max(n, 1):.1f} s each)")
     if cut_games:
         lows = collections.Counter()
         for d in cut_games:
@@ -88,8 +106,9 @@ def main():
         top = worst[0] if worst and cuts[worst[0]] else None
         shown = [d for d in cut_games if top is None or top in (d.get("arch") or [])][:3]
         for d in shown:
+            why = f", {d['why']}" if d.get("why") else ""
             print(f"  cut game {d.get('g')} ({' vs '.join(names.get(a, hex(a)) for a in d.get('arch') or [])}, "
-                  f"turn {d.get('turns')}, LP {d.get('lp')}, win chance P0 {d.get('z0', 0.5):.2f}), last moves:")
+                  f"turn {d.get('turns')}{why}, LP {d.get('lp')}, win chance P0 {d.get('z0', 0.5):.2f}), last moves:")
             for m in (d.get("last") or [])[-12:]:
                 print(f"    {m}")
 

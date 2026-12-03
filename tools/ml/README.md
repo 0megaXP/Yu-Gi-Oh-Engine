@@ -35,7 +35,7 @@ them come next-turn features: each monster in the hand that needs tributes (Evil
 (enough spare monsters on the field) or waiting, by its ATK, so the value of setting up next
 turn's play is learned rather than written as a rule.
 
-Positions of games cut at the turn limit (`"fin":0`) count half: their label is the evaluator's
+Positions of games cut without a winner (turn limit, 15-minute time limit or 4000 moves; `"fin":0`) count half: their label is the evaluator's
 own estimate, not a result, and the network would partly learn to agree with itself.
 
 ## The move policy

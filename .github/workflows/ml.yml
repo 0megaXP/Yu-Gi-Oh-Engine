@@ -400,7 +400,8 @@ jobs:
           cat tonight/*.gjsonl > "games-night-${{ github.run_id }}.jsonl" 2>/dev/null || true
           gzip -kf "ne-night-${{ github.run_id }}.jsonl"
           gzip -kf "games-night-${{ github.run_id }}.jsonl"
-          # self-play games cut at the turn limit (bricks, bots passing): the report lists them
+          # self-play games cut without a winner (turn limit: bricks, bots passing; time limit: slow
+          # turns; why and what took the time): the report lists them
           python3 tools/ml/turn_cap.py "games-night-${{ github.run_id }}.jsonl" | tee -a "$GITHUB_STEP_SUMMARY" || true
           cat tonight/*.jsonl > "night-${{ github.run_id }}.jsonl" || true
           cat tonight/*.pjsonl > "policy-night-${{ github.run_id }}.jsonl" 2>/dev/null || true

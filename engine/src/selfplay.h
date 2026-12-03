@@ -76,6 +76,18 @@ struct Game {
 	bool timed_out = false;  // cut by PlayConfig::max_seconds
 	bool slow_move = false;  // a move was cancelled by PlayConfig::move_limit
 	int moves = 0;
+	// why a game that didn't finish was cut: "turns" (the turn limit), "time" (PlayConfig::max_seconds),
+	// "moves" (4000 moves), "stopped" (PlayConfig::stop), "slow" (a move cancelled), "" if finished
+	std::string why;
+	double seconds = 0;
+	// cut games: the kinds of decision that took the bots' thinking time, most first (at most 3):
+	// {"<decision type>[: <card, when all its answers are about one card>]", decisions, seconds}
+	struct Spent {
+		std::string what;
+		int n = 0;
+		double seconds = 0;
+	};
+	std::vector<Spent> spent;
 	// timed out or a slow move: the game's last moves (who, what); cut at the turn limit: the last
 	// kCutMoves of them
 	std::vector<std::string> last_moves;

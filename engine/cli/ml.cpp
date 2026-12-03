@@ -533,7 +533,16 @@ int run_selfplay(const std::vector<std::string>& decks_paths, const CardDB& db, 
 				}
 				*games_out << "]";
 				if(!g.finished) {
-					// a game cut at the turn limit: where it stood and its last moves (tools/ml/turn_cap.py)
+					// a game cut (turn limit, time, moves): why, where it stood, what took the time and its last
+					// moves (tools/ml/turn_cap.py)
+					char secs[32];
+					std::snprintf(secs, sizeof secs, "%.0f", g.seconds);
+					*games_out << ",\"why\":" << json::quote(g.why) << ",\"secs\":" << secs << ",\"moves\":" << g.moves << ",\"spent\":[";
+					for(size_t i = 0; i < g.spent.size(); ++i) {
+						std::snprintf(secs, sizeof secs, "%.0f", g.spent[i].seconds);
+						*games_out << (i ? "," : "") << "[" << json::quote(g.spent[i].what) << "," << g.spent[i].n << "," << secs << "]";
+					}
+					*games_out << "]";
 					*games_out << ",\"turns\":" << g.turns << ",\"lp\":[" << g.lp[0] << "," << g.lp[1] << "],\"last\":[";
 					const size_t from = g.last_moves.size() > static_cast<size_t>(kCutMoves) ? g.last_moves.size() - kCutMoves : 0;
 					for(size_t i = from; i < g.last_moves.size(); ++i)

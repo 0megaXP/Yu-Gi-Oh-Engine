@@ -146,21 +146,24 @@ grep -q '"human_validation_examples"' "$OUT/human_pol.json"
 echo "== the rules core: removing a grant effect at the End Phase doesn't free the next one being walked (patch 0006; a D/D game crashed every search)"
 timeout 900 build/ygoe-cli simreplay examples/sim_dd_reset_phase.json --at 33 --bot normal --iterations 300 > "$OUT/dd_reset.txt" 2>&1
 grep -q "^  > P0 idle: " "$OUT/dd_reset.txt"
-echo "== self-play games cut at the turn limit are counted"
+echo "== self-play games cut without a winner are counted, with why and where the time went"
 printf '%s\n' '{"g":"a","z0":1,"fin":1,"arch":[98]}' '{"g":"b","z0":0.5,"fin":0,"arch":[98]}' > "$OUT/games.jsonl"
-python3 tools/ml/turn_cap.py "$OUT/games.jsonl" | grep -q "^turn limit: 1 of 2 games cut"
-printf '%s\n' '{"g":"c","z0":0.7,"fin":0,"arch":[98],"turns":12,"lp":[8000,3500],"last":["turn 12 P0 idle: End Turn"]}' >> "$OUT/games.jsonl"
+python3 tools/ml/turn_cap.py "$OUT/games.jsonl" | grep -q "^cut without a winner: 1 of 2 games"
+printf '%s\n' '{"g":"c","z0":0.7,"fin":0,"arch":[98],"turns":12,"lp":[8000,3500],"last":["turn 12 P0 idle: End Turn"],"why":"time","secs":900,"moves":300,"spent":[["effect yes/no: Toon World the Perfect World",120,600],["idle",40,200]]}' >> "$OUT/games.jsonl"
 python3 tools/ml/turn_cap.py "$OUT/games.jsonl" > "$OUT/turn_cap.txt"
-grep -q "^turn limit: 2 of 3 games cut" "$OUT/turn_cap.txt"
+grep -q "^cut without a winner: 2 of 3 games" "$OUT/turn_cap.txt"
+grep -q "^  why: time limit (15 min) 1" "$OUT/turn_cap.txt"
+grep -q "^    effect yes/no: Toon World the Perfect World: 10.0 min in 120 decisions (67%, 5.0 s each)" "$OUT/turn_cap.txt"
 grep -q "lowest LP 2001-4000 1" "$OUT/turn_cap.txt"
 grep -q "^    turn 12 P0 idle: End Turn" "$OUT/turn_cap.txt"
-echo "== self-play logs a game cut at the turn limit with its last moves"
+echo "== self-play logs a cut game with why, its time and its last moves"
 build/ygoe-cli selfplay examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
   --games 2 --iterations 30 --turns 3 --seed 5 --games-out "$OUT/cut_games.jsonl" --out "$OUT/cut_pos.jsonl" > /dev/null 2>&1
 python3 - "$OUT/cut_games.jsonl" <<'PY'
 import json, sys
 g = [json.loads(l) for l in open(sys.argv[1])]
-assert g and all(d["fin"] == 1 or (d["last"] and len(d["last"]) <= 30 and "lp" in d) for d in g), g
+assert g and all(d["fin"] == 1 or (d["last"] and len(d["last"]) <= 30 and "lp" in d and d["why"] == "turns"
+                                   and d["secs"] >= 0 and 1 <= len(d["spent"]) <= 3) for d in g), g
 print(len(g), "games logged,", sum(d["fin"] == 0 for d in g), "cut")
 PY
 echo "== self-play from a real end board: the format deck that left it goes first"
