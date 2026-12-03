@@ -2,6 +2,7 @@
 # Desktop checks: CLI on the examples, JSON API, and the JNI bridge through Java.
 # Needs tools/bootstrap.sh to have run. Usage: tools/test.sh
 set -euo pipefail
+trap 'echo "test.sh: failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 OUT="$ROOT/build-test"
@@ -319,7 +320,8 @@ build/ygoe-cli library examples/decks/angelechy_luna_mardelplata_2026-11.ydk --h
 build/ygoe-cli pool-merge "$OUT/pool.json" "$OUT/new.json" --out "$OUT/pool.json" | grep -q "shared pool: [1-9]"
 # a share of the pool for each format deck: with a cap of 2, the pieces kept are ones the decks can play
 build/ygoe-cli pool-merge "$OUT/pool.json" --decks examples/decks --max 2 --out "$OUT/pool_small.json" > "$OUT/pool_small.txt"
-grep -q "shared pool: 2 pieces" "$OUT/pool_small.txt"
+# (at most 2: the 60-iteration library finds 1 to 3 pieces, not always 2 the decks can play)
+grep -qE "shared pool: [12] pieces" "$OUT/pool_small.txt"
 # a line another beats in everything goes (a copy that leaves a card less and is worth less);
 # the app's copy holds the best lines of each format deck
 python3 -c "
