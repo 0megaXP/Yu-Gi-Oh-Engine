@@ -111,8 +111,9 @@ grep -q "a card script ran too long and was stopped" "$OUT/tbls.err"
 echo "== a hand trap is never Normal Summoned face-up for a body (Set, or kept); it still is as Synchro/Link material"
 timeout 400 build/ygoe-cli simreplay examples/sim_brick_toon_angelechy.json --at 106 --bot normal --iterations 300 > "$OUT/ht_keep.txt" 2>/dev/null
 YGOE_RULES=1 timeout 400 build/ygoe-cli simreplay examples/sim_toon_tribute_body.json --at 9 --bot normal --iterations 300 > "$OUT/ht_body.txt" 2> "$OUT/ht_body_rules.txt"
-# (the search wants Ghost Ogre on the field: the named rule turns the face-up summon into a Set or keeps it)
-grep -q "^rule hand-trap-body: Normal Summon Ghost Ogre" "$OUT/ht_body_rules.txt"
+# (the search wants a hand trap on the field, Ghost Ogre or Ash depending on the learned network: the
+# named rule turns the face-up summon into a Set or keeps it)
+grep -qE "^rule hand-trap-body: Normal Summon (Ghost Ogre|Ash Blossom)" "$OUT/ht_body_rules.txt"
 for f in ht_keep ht_body; do
   grep -q "^  > P0 idle: " "$OUT/$f.txt"
   if grep -q "^  > P0 idle: Normal Summon " "$OUT/$f.txt"; then echo "$f: a hand trap Normal Summoned for nothing"; exit 1; fi
