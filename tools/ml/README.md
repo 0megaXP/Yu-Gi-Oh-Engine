@@ -75,7 +75,8 @@ app's Teach screen:
   each scaled by how often he disagreed with the engine on that kind; one per game, none like one
   already there; the newest 200 waiting, answered ones kept; `teach-focus.json` pins decks or
   kinds);
-- the app uploads his answers as `review-answers-*.jsonl` (`{"id","label","also","skip","note","t"}`);
+- the app's Teach screen uploads his answers as `review-answers-*.jsonl.gz`
+  (`{"id","label","also","skip","note","t"}`);
   the train job packs them into `review-answers-all.jsonl`;
 - `ygoe-cli teach answers` turns each into a policy example at weight 10 (a real player's move at
   full weight is 2; his aren't discounted by the engine's rating) and the position after it,

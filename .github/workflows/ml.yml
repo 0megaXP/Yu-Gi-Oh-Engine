@@ -433,7 +433,16 @@ jobs:
           chmod +x build/ygoe-cli
           mkdir -p teach/answers
           gh release download ml-data --pattern 'review-queue.json.gz' --dir teach 2>/dev/null || true
-          gh release download ml-data --pattern 'review-answers-*.jsonl' --dir teach/answers 2>/dev/null || true
+          # the app uploads them gzipped (review-answers-<time>-<id>.jsonl.gz); the packed file is plain
+          mkdir -p teach/raw
+          gh release download ml-data --pattern 'review-answers-*' --dir teach/raw 2>/dev/null || true
+          for f in teach/raw/*; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.gz) zcat "$f" > "teach/answers/$(basename "$f" .gz)" || rm -f "teach/answers/$(basename "$f" .gz)" ;;
+              *) cp "$f" teach/answers/ ;;
+            esac
+          done
           : > teach-moves.jsonl
           : > teach-positions.jsonl
           if [ -f teach/review-queue.json.gz ]; then
@@ -503,11 +512,11 @@ jobs:
               --out review-queue.json.gz | tee -a "$GITHUB_STEP_SUMMARY"; then
             gh release upload ml-data review-queue.json.gz --clobber || true
           fi
-          answers=(teach/answers/*.jsonl)
-          if [ ${#answers[@]} -gt 1 ]; then
-            cat "${answers[@]}" > review-answers-all.jsonl
+          raw=(teach/raw/*)
+          if [ ${#raw[@]} -gt 1 ] || { [ ${#raw[@]} -eq 1 ] && [ "$(basename "${raw[0]}")" != review-answers-all.jsonl ]; }; then
+            cat teach/answers/*.jsonl > review-answers-all.jsonl
             if gh release upload ml-data review-answers-all.jsonl --clobber; then
-              for a in "${answers[@]}"; do
+              for a in "${raw[@]}"; do
                 [ "$(basename "$a")" = review-answers-all.jsonl ] || gh release delete-asset ml-data "$(basename "$a")" -y || true
               done
             fi

@@ -187,6 +187,8 @@ def build(args):
     waiting = [it for it in items if it["id"] not in answers]
     waiting.sort(key=lambda it: -it.get("added", 0))
     waiting = waiting[: args.keep]
+    for it in answered:
+        it["answered"] = True  # the app doesn't ask again (answers given on another device too)
     queue["items"] = answered + waiting
     used = {it["g"] for it in queue["items"]}
     queue["games"] = {g: r for g, r in queue["games"].items() if g in used}

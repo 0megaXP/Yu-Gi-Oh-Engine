@@ -176,11 +176,12 @@ class YgoEngine private constructor(private var handle: Long) : Closeable {
      * A replay (the simulator's saved .json, or [FollowResult.replay]) rebuilt up to step [upto]
      * (its "responses", -1: all of them): a duel to look at, whose first state shows what that
      * step did ([DuelState.replayAt] / [DuelState.replayOf]). Close it when done. Throws when a
-     * step can't be played any more (an engine that plays the game differently now).
+     * step can't be played any more (an engine that plays the game differently now). [human]: the
+     * player the position is shown to (their hand face-up, the other's hidden; -1: neither).
      */
-    suspend fun openReplay(replay: String, upto: Int): LiveDuel =
+    suspend fun openReplay(replay: String, upto: Int, human: Int = -1): LiveDuel =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            val req = JSONObject().put("replay", JSONObject(replay)).put("replay_to", upto)
+            val req = JSONObject().put("replay", JSONObject(replay)).put("replay_to", upto).put("human", human)
             val d = YgoNative.liveCreate(live(), req.toString())
             if (d == 0L) throw EngineException(YgoNative.lastError().ifEmpty { "could not open the replay" })
             LiveDuel(d)
