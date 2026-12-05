@@ -13,6 +13,7 @@
 
 #include "json.h"
 #include "nonengine.h"
+#include "policy.h"
 #include "profile.h"
 #include "ocgapi_constants.h"
 
@@ -717,6 +718,71 @@ int LiveDuel::later_play(const Decision& d, size_t at) const {
 	return -1;
 }
 
+namespace {
+// Cards Filippo's notes (3 Dec) name: their timing is written down here as rules.
+constexpr uint32_t kEvilBox = 8915275, kPerfectToonWorld = 7293697, kFunnyDarkRabbit = 45536531, kGhostOgre = 59438930,
+                   kEffectVeiler = 97268402, kInfiniteImpermanence = 10045474;
+
+std::string lower_text(const CardDB& db, uint32_t code) {
+	std::string t = db.text(db.script_id(code));
+	for(auto& ch : t)
+		ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+	return t;
+}
+}  // namespace
+
+bool LiveDuel::gy_has(uint8_t player, uint32_t code) const {
+	const Board b = duel_->board();
+	for(const auto& c : b.grave[player])
+		if(db_.script_id(c.code) == db_.script_id(code))
+			return true;
+	return false;
+}
+
+bool LiveDuel::face_up(uint8_t player, uint32_t code) const {
+	const Board b = duel_->board();
+	for(const auto* zone : {&b.mzone[player], &b.szone[player]})
+		for(const auto& c : *zone)
+			if(c.code && !(c.pos & POS_FACEDOWN) && db_.script_id(c.code) == db_.script_id(code))
+				return true;
+	return false;
+}
+
+int LiveDuel::set_before_end(const Decision& d) const {
+	// Going to the End Phase of its own turn with a negating Trap in hand it could Set: Set it
+	// first, so the opponent's turn meets a negation (Filippo: "you want to have Verdict as a
+	// negation"). The search undersells a Set card it never sees used in its one-turn horizon.
+	if(d.type != DecisionType::Idle || d.player != duel_->turn_player())
+		return -1;
+	for(size_t i = 0; i < d.options.size(); ++i) {
+		const Option& o = d.options[i];
+		if(o.kind != OptKind::SSet || !o.code || !(o.loc & LOCATION_HAND))
+			continue;
+		const CardInfo* c = db_.get(db_.script_id(o.code));
+		if(!c || !(c->type & TYPE_TRAP))
+			continue;
+		bool negates = false;
+		for(const auto& in : eval_->role(d.player, o.code).interrupts)
+			negates |= in.kind == Interrupt::NegateActivation || in.kind == Interrupt::NegateEffect || in.kind == Interrupt::NegateSummon;
+		if(negates)
+			return static_cast<int>(i);
+	}
+	return -1;
+}
+
+bool LiveDuel::draw_phase_search(const Decision& d, const Option& o) const {
+	// Its own Draw or Standby Phase, nothing on the chain: a search or setup there plays around
+	// Droll & Lock Bird, which only stops what's added after it ("Always play in Draw Phase").
+	if(d.type != DecisionType::Chain || duel_->chain_depth() != 0 || d.player != duel_->turn_player() ||
+	   (duel_->phase() != PHASE_DRAW && duel_->phase() != PHASE_STANDBY) || pass_move(o.kind) || !o.code)
+		return false;
+	if(eval_->role(d.player, o.code).hand_trap)
+		return false;
+	const std::string t = lower_text(db_, o.code);
+	return t.find("from your deck to your hand") != std::string::npos || t.find("add 1") != std::string::npos ||
+	       t.find("send 1") != std::string::npos;
+}
+
 void LiveDuel::rule(const char* name, const std::string& from, const std::string& to) {
 	++rule_counts_[name];
 	static const bool print = std::getenv("YGOE_RULES") != nullptr;
@@ -757,6 +823,16 @@ int LiveDuel::choose(BotLevel level) {
 		other_player_ = plan_player_;
 		plan_.clear(), plan_pos_ = 0, plan_player_ = -1;
 	}
+	// Evil Box's card to place on the bottom of the Deck: its owner's own Toon World the Perfect
+	// World from the GY, to use it again (Filippo's notes, 3 Dec).
+	if(d.type == DecisionType::Card && db_.script_id(duel_->chain_last_code()) == db_.script_id(kEvilBox))
+		for(size_t i = 0; i < d.options.size(); ++i) {
+			const Option& o = d.options[i];
+			if(o.code && db_.script_id(o.code) == db_.script_id(kPerfectToonWorld) && (o.loc & LOCATION_GRAVE) && o.con == d.player) {
+				rule("evil-box-target", d.options.front().label, o.label);
+				return static_cast<int>(i);
+			}
+		}
 	// The other player's passes the plan imagined but that didn't come (no window opened for them):
 	// skipped, the plan goes on.
 	// (Its own too: a chain window after its own play that the rules core didn't ask about here.)
@@ -811,6 +887,12 @@ int LiveDuel::choose(BotLevel level) {
 						rule("end-phase-to-battle", d.options[i].label, d.options[static_cast<size_t>(b)].label);
 						plan_.clear(), plan_pos_ = 0;
 						return b;
+					}
+					const int st = set_before_end(d);
+					if(st >= 0) {
+						rule("set-negation-first", d.options[i].label, d.options[static_cast<size_t>(st)].label);
+						plan_.clear(), plan_pos_ = 0;
+						return st;
 					}
 				}
 				return static_cast<int>(i);
@@ -889,6 +971,37 @@ int LiveDuel::choose(BotLevel level) {
 	if((d.type == DecisionType::Chain || d.type == DecisionType::EffectYesNo) && duel_->turn_player() == d.player &&
 	   duel_->chain_last_player() == 1 - d.player)
 		cfg.iterations *= 2;
+	// An empty chain window: nothing on the chain to answer (a phase change, a Summon that started no
+	// chain). Almost all are passed, and each full search took 4-7 s: in the Learn runs of 3 Dec they
+	// were 60% of the bots' thinking in games cut at the 15-minute limit. When the move policy is
+	// sure (90%) the answer is to pass, pass without a search; otherwise a quarter of the search.
+	// (Not in its own Draw or Standby Phase with a search to make there: draw_phase_search.)
+	if(d.type == DecisionType::Chain && duel_->chain_depth() == 0) {
+		bool early_search = false;
+		for(const auto& o : d.options)
+			early_search |= draw_phase_search(d, o);
+		int pass_i = -1;
+		for(size_t i = 0; i < d.options.size(); ++i)
+			if(pass_move(d.options[i].kind))
+				pass_i = static_cast<int>(i);
+		const auto& pol = policies_[d.player];
+		if(!early_search && pass_i >= 0 && pol && pol->trained()) {
+			const PolicyContext c{duel_->turn_player(), steps_this_turn_, 0};
+			double sum = 0, pw = 0;
+			for(size_t i = 0; i < d.options.size(); ++i) {
+				const double w = playout_weight(d, d.options[i], duel_->turn_player(), steps_this_turn_) * pol->factor(d, d.options[i], c);
+				sum += w;
+				if(static_cast<int>(i) == pass_i)
+					pw = w;
+			}
+			if(sum > 0 && pw / sum >= 0.9) {
+				rule("quiet-window-pass", "(no search)", d.options[static_cast<size_t>(pass_i)].label);
+				return pass_i;
+			}
+		}
+		if(!early_search)
+			cfg.iterations = std::max(24, cfg.iterations / 4);
+	}
 	// This bot's value network (players can have different ones, to compare them).
 	eval_->set_value_net(net_set_[d.player] ? nets_[d.player] : db_.value_net());
 	eval_->set_params(params_set_[d.player] ? params_[d.player] : db_.eval_params());
@@ -1185,7 +1298,47 @@ int LiveDuel::choose(BotLevel level) {
 					             early_ok ? "used early only for a clear gain" : "used only for a very clear gain");
 			}
 		}
+		// Filippo's notes (3 Dec), card by card:
+		// - Evil Box ("place 1 card from either GY on the bottom of the Deck") recycles its own used
+		//   Toon World the Perfect World: on its own turn in the End Phase, on the opponent's turn at
+		//   the edges (their Draw, Standby or End Phase), not in the middle of their Main Phase; never
+		//   just because it's free to use.
+		// - Ghost Ogre on Toon World the Perfect World's search, with no Funny Dark Rabbit on their
+		//   field: strong (only a slightly worse search rating is ignored).
+		// - Effect Veiler or Infinite Impermanence on a Toon while their Perfect Toon World is face-up:
+		//   the field spell banishes it in answer: only for a very clear gain.
+		const uint8_t foe = static_cast<uint8_t>(1 - d.player);
+		if(use && db_.script_id(use_code) == db_.script_id(kEvilBox)) {
+			const uint32_t ph = duel_->phase();
+			const bool target = gy_has(d.player, kPerfectToonWorld);
+			const bool when = ph == PHASE_END || (d.player != duel_->turn_player() && (ph == PHASE_DRAW || ph == PHASE_STANDBY));
+			if(!(target && when)) {
+				margin = std::max(margin, 1.0);
+				rule("evil-box-timing", use->label, pass ? pass->label : "(pass)");
+			} else {
+				margin = std::min(margin, -0.03);
+			}
+		}
+		if(use && db_.script_id(use_code) == db_.script_id(kGhostOgre) && db_.script_id(duel_->chain_last_code()) == db_.script_id(kPerfectToonWorld) &&
+		   duel_->chain_last_player() == foe && !face_up(foe, kFunnyDarkRabbit))
+			margin = std::min(margin, -0.03);
+		if(use && (db_.script_id(use_code) == db_.script_id(kEffectVeiler) || db_.script_id(use_code) == db_.script_id(kInfiniteImpermanence)) &&
+		   face_up(foe, kPerfectToonWorld))
+			margin = std::max(margin, 0.08);
 		bool used = !pass || (use && use->mean > pass->mean + margin);
+		// A search in its own Draw or Standby Phase (plays around Droll & Lock Bird): made unless
+		// the search rates it clearly worse than passing.
+		if(pass && !used) {
+			for(const auto& m : out.moves) {
+				const Option* o = option_of(d, m.label);
+				if(o && draw_phase_search(d, *o) && m.visits >= 4 && m.mean >= pass->mean - 0.03) {
+					rule("draw-phase-first", pass->label, m.label);
+					use = &m;
+					used = true;
+					break;
+				}
+			}
+		}
 		if(ne_card && ne_explore_ > 0 && std::uniform_real_distribution<double>(0, 1)(rng_) < ne_explore_)
 			used = !used;  // self-play: both choices get seen
 		if(ne_card && ne_hook_)
@@ -1532,9 +1685,14 @@ int LiveDuel::choose(BotLevel level) {
 	const Option* want_opt = option_of(d, want);
 	if(d.type == DecisionType::Idle && want_opt && want_opt->kind == OptKind::ToEnd) {
 		const int b = battle_instead(d);
+		const int st = set_before_end(d);
 		if(b >= 0) {
 			rule("end-phase-to-battle", want, d.options[static_cast<size_t>(b)].label);
 			want = d.options[static_cast<size_t>(b)].label;
+			plan_.clear(), plan_pos_ = 0;
+		} else if(st >= 0) {
+			rule("set-negation-first", want, d.options[static_cast<size_t>(st)].label);
+			want = d.options[static_cast<size_t>(st)].label;
 			plan_.clear(), plan_pos_ = 0;
 		}
 	} else if(d.type == DecisionType::Idle && d.player == duel_->turn_player() && duel_->phase() == PHASE_MAIN1 &&

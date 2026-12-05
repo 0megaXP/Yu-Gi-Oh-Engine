@@ -159,6 +159,16 @@ public:
 	//   response-margin        a card used in a chain window only for a clear gain over passing
 	//                          (more for a hand card, a Dominus lock, nothing to answer)
 	//   imitate                a choice players make that the engine doesn't understand yet
+	//   quiet-window-pass      nothing on the chain and the move policy 90% sure to pass: passed
+	//                          without a search (otherwise a quarter of the search)
+	//   set-negation-first     going to the End Phase with a negating Trap it could Set: Set first
+	//   evil-box-timing        Evil Box held outside the End Phase / the opponent's Draw or Standby
+	//                          Phase, or with no Toon World the Perfect World of its own in the GY
+	//   evil-box-target        Evil Box places its owner's Toon World the Perfect World from the GY
+	//   draw-phase-first       a search in its own Draw or Standby Phase made unless clearly worse
+	//                          (plays around Droll & Lock Bird)
+	// (Ghost Ogre on Perfect Toon World's search and Veiler/Impermanence while it's face-up change
+	// response-margin's margin.) The last five come from Filippo's notes on 3 Dec.
 	const std::map<std::string, int>& rule_counts() const { return rule_counts_; }
 	// The engine's valuation of every answer to the current decision: a short search from the
 	// deciding player's view (the other player's hidden cards guessed `guesses` times), no plan,
@@ -189,6 +199,13 @@ private:
 	bool bring_forward(const std::string& label, size_t at);
 	// At the end of Main Phase 1: the Battle Phase option when a monster can attack through (-1: none).
 	int battle_instead(const Decision& d) const;
+	// Rules from Filippo's notes (live.cpp): whether `player` has `code` in the GY / face-up on the
+	// field; the Set of a negating Trap to make before going to the End Phase (-1: none); whether an
+	// option is a search to make in its own Draw or Standby Phase (plays around Droll & Lock Bird).
+	bool gy_has(uint8_t player, uint32_t code) const;
+	bool face_up(uint8_t player, uint32_t code) const;
+	int set_before_end(const Decision& d) const;
+	bool draw_phase_search(const Decision& d, const Option& o) const;
 	// Roots for the bot's search that hide what it can't see: in each, the other player's hand
 	// cards it doesn't know (drawn, never shown) are swapped with random cards of their Deck,
 	// and both Decks are shuffled (DuelSetup::Hidden, applied after the history's replay).
