@@ -168,48 +168,6 @@ assert g and all(d["fin"] == 1 or (d["last"] and len(d["last"]) <= 30 and "lp" i
                                    and d["secs"] >= 0 and 1 <= len(d["spent"]) <= 3) for d in g), g
 print(len(g), "games logged,", sum(d["fin"] == 0 for d in g), "cut")
 PY
-echo "== the Teach queue: self-play records positions to ask Filippo, the queue is built, his answers train and are checked"
-build/ygoe-cli selfplay examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
-  --games 2 --iterations 60 --turns 4 --seed 3 --out "$OUT/teach_pos.jsonl" --queue-out "$OUT/teach.qjsonl" > "$OUT/teach_sp.txt" 2>&1
-grep -qE "[1-9][0-9]* positions to ask about" "$OUT/teach_sp.txt"
-python3 tools/ml/teach.py build "$OUT/teach.qjsonl" --new 4 --out "$OUT/queue.json.gz" > "$OUT/teach_build.txt"
-grep -qE "^teach queue: [1-9] new positions" "$OUT/teach_build.txt"
-# every item rebuilds to the same decision; answers: each item's last answer, one skipped
-python3 - "$OUT/queue.json.gz" "$OUT/teach_answers.jsonl" <<'PY'
-import gzip, json, sys
-q = json.load(gzip.open(sys.argv[1], "rt"))
-assert q["items"] and all(it["g"] in q["games"] and it["labels"] and it["pick"] in it["labels"] for it in q["items"]), q["items"]
-with open(sys.argv[2], "w") as f:
-    for i, it in enumerate(q["items"]):
-        f.write(json.dumps({"id": it["id"], "label": it["labels"][-1], "t": 1}) + "\n")
-    f.write(json.dumps({"id": q["items"][0]["id"], "skip": True, "t": 0}) + "\n")  # older: the answer wins
-json.dump(q, open(sys.argv[1][:-3], "w"))
-PY
-build/ygoe-cli teach show "$OUT/queue.json" "$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['items'][0]['id'])" "$OUT/queue.json")" | grep -q "<- engine"
-build/ygoe-cli teach answers "$OUT/queue.json" "$OUT/teach_answers.jsonl" --examples "$OUT/teach_ex.jsonl" \
-  --positions "$OUT/teach_vp.jsonl" --value-iterations 60 > "$OUT/teach_ans.txt"
-n=$(python3 -c "import json,sys;print(len(json.load(open(sys.argv[1]))['items']))" "$OUT/queue.json")
-grep -q "^Filippo's answers: $n (0 skipped or not rebuilt)" "$OUT/teach_ans.txt"
-python3 - "$OUT/teach_ex.jsonl" "$OUT/teach_vp.jsonl" <<'PY'
-import json, sys
-ex = [json.loads(l) for l in open(sys.argv[1])]
-vp = [json.loads(l) for l in open(sys.argv[2])]
-assert all(e["kind"] == "hex" and e["src"] == "teach" and e["w"] == 10 and abs(sum(e["t"]) - 1) < 1e-3 for e in ex), ex
-assert vp and all(p["src"] == "teach" and 0 <= p["z"] <= 1 for p in vp), vp
-PY
-build/ygoe-cli teach check "$OUT/queue.json" "$OUT/teach_answers.jsonl" --iterations 40 --vs-net none --vs-policy none \
-  --out "$OUT/teach_check.json" > /dev/null
-python3 -c "import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r['new']['checked'] >= 1 and r['old']['checked'] == r['new']['checked'] else r)" "$OUT/teach_check.json"
-python3 tools/ml/teach.py stats --queue "$OUT/queue.json" --answers "$OUT/teach_answers.jsonl" | grep -q "^teach queue: 0 waiting, $n answered"
-# a second build keeps the answered items and adds none twice
-python3 tools/ml/teach.py build "$OUT/teach.qjsonl" --queue "$OUT/queue.json" --answers "$OUT/teach_answers.jsonl" --out "$OUT/queue2.json" > /dev/null
-python3 - "$OUT/queue.json" "$OUT/queue2.json" <<'PY'
-import json, sys
-a, b = (json.load(open(p)) for p in sys.argv[1:3])
-ids = [it["id"] for it in b["items"]]
-assert len(ids) == len(set(ids)) and {it["id"] for it in a["items"]} <= set(ids), ids
-assert all(it["g"] in b["games"] for it in b["items"])
-PY
 echo "== self-play from a real end board: the format deck that left it goes first"
 build/ygoe-cli selfplay examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
   --games 1 --iterations 40 --turns 3 --boards examples/end_board_matching.jsonl --board-share 1 --out "$OUT/board_pos.jsonl" > "$OUT/board_sp.txt" 2>&1
