@@ -117,7 +117,7 @@ echo "== a card script that would run for hours is stopped by the rules core's b
 YGOE_LOG=1 timeout 400 build/ygoe-cli simreplay examples/sim_stuck_toon_bls.json --at 34 --bot normal --iterations 240 \
   > "$OUT/tbls.txt" 2> "$OUT/tbls.err"
 grep -q "> P0 chain:" "$OUT/tbls.txt"
-grep -q "a card script ran too long and was stopped" "$OUT/tbls.err"
+grep -q "a card script ran too long and was stopped" "$OUT/tbls.err" || { echo "--- tbls.err (last lines):"; tail -25 "$OUT/tbls.err"; echo "--- tbls.txt:"; cat "$OUT/tbls.txt"; false; }
 echo "== rules from Filippo's notes (3 Dec): Set the negation first, Evil Box's timing, Ogre on Perfect Toon World, Draw Phase plays"
 # a real game: Angelechy going to the End Phase with Verdict in hand Sets it first
 YGOE_RULES=1 build/ygoe-cli simreplay examples/sim_set_verdict.json --at 81 --bot normal --iterations 300 > "$OUT/notes_verdict.txt" 2> "$OUT/notes_verdict_rules.txt"
