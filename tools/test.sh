@@ -33,6 +33,13 @@ assert d["go"] and d["ended"] == 60, d                  # hourly, the last ended
 quick = dict(parent, run_started_at="2026-12-01T15:50:00Z")
 d = gate.decide([quick, me], 5, 4, True, "workflow_dispatch", now)
 assert d["go"] and d["wait"] == 3600, d                 # the run before failed early: an hour first
+lost = {"id": 6, "status": "queued", "created_at": "2026-12-01T14:00:00Z", "run_started_at": "2026-12-01T14:00:00Z",
+        "updated_at": "2026-12-01T14:00:00Z"}
+d = gate.decide([done, lost, me], 5, 0, False, "schedule", now)
+assert d["go"] and d["stuck"] == [6] and d["busy"] == 0, d   # queued 2 hours, never started: stuck, not going
+fresh = dict(lost, created_at="2026-12-01T15:55:00Z", run_started_at="2026-12-01T15:55:00Z")
+d = gate.decide([done, fresh, me], 5, 0, False, "schedule", now)
+assert not d["go"] and d["busy"] == 1, d                # queued 5 minutes: about to start
 PY
 echo "== the train job's check (tools/ml/check.py): what predicts better goes to the arena, the evaluator settings' proposal too"
 rm -rf "$OUT/check" && mkdir -p "$OUT/check/data" "$OUT/check/tools/ml"

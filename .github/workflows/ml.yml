@@ -60,6 +60,12 @@ jobs:
           d=$(python3 tools/ml/gate.py runs.json --me "${{ github.run_id }}" --parent "${{ github.event.inputs.after || 0 }}" \
                 --chained "${{ github.event.inputs.chained || 'false' }}" --event "${{ github.event_name }}")
           echo "$d"
+          # runs queued over 30 minutes that never started (GitHub lost them): try to cancel them;
+          # GitHub may refuse ("not queued yet"), and the gate goes on without counting them
+          for id in $(echo "$d" | python3 -c "import json,sys; print(' '.join(map(str, json.load(sys.stdin)['stuck'])))"); do
+            echo "run $id queued over 30 minutes without starting: cancelling"
+            gh api -X POST "repos/${{ github.repository }}/actions/runs/$id/force-cancel" > /dev/null 2>&1 || echo "  GitHub refused; going on without it"
+          done
           wait=$(echo "$d" | python3 -c "import json,sys; print(json.load(sys.stdin)['wait'])")
           if [ "$wait" -gt 0 ]; then
             echo "the run before lasted under 30 minutes: waiting $wait s"
