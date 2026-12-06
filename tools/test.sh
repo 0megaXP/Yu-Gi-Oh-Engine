@@ -112,7 +112,9 @@ YGOE_GAME_SECONDS=5 build/ygoe-cli learn examples/decks/angelechy_luna_mardelpla
 grep -q '"timed_out":true' "$OUT/slow/slow_games.jsonl"
 grep -q '"last_moves":\["turn' "$OUT/slow/slow_games.jsonl"
 echo "== a card script that would run for hours is stopped by the rules core's budget (Toon Black Luster Soldier)"
-YGOE_LOG=1 timeout 400 build/ygoe-cli simreplay examples/sim_stuck_toon_bls.json --at 34 --bot normal --iterations 60 \
+# (240 iterations: an empty chain window gets a quarter of the search, and with fewer the bot may
+# never reach the runaway script)
+YGOE_LOG=1 timeout 400 build/ygoe-cli simreplay examples/sim_stuck_toon_bls.json --at 34 --bot normal --iterations 240 \
   > "$OUT/tbls.txt" 2> "$OUT/tbls.err"
 grep -q "> P0 chain:" "$OUT/tbls.txt"
 grep -q "a card script ran too long and was stopped" "$OUT/tbls.err"
