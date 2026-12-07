@@ -111,13 +111,23 @@ YGOE_GAME_SECONDS=5 build/ygoe-cli learn examples/decks/angelechy_luna_mardelpla
   --dir "$OUT/slow" --minutes 0.5 --iterations 40 --turns 12 > /dev/null 2>&1
 grep -q '"timed_out":true' "$OUT/slow/slow_games.jsonl"
 grep -q '"last_moves":\["turn' "$OUT/slow/slow_games.jsonl"
-echo "== a card script that would run for hours is stopped by the rules core's budget (Toon Black Luster Soldier)"
-# (240 iterations: an empty chain window gets a quarter of the search, and with fewer the bot may
-# never reach the runaway script)
+echo "== a card script that would run for hours doesn't hang the bot (Toon Black Luster Soldier)"
+# (whether the search reaches the runaway script depends on the learned models, which the Learn
+# runs change; the stop itself is checked on the Revolt replay below, which always reaches it)
 YGOE_LOG=1 timeout 400 build/ygoe-cli simreplay examples/sim_stuck_toon_bls.json --at 34 --bot normal --iterations 240 \
   > "$OUT/tbls.txt" 2> "$OUT/tbls.err"
 grep -q "> P0 chain:" "$OUT/tbls.txt"
-grep -q "a card script ran too long and was stopped" "$OUT/tbls.err" || { echo "--- tbls.err (last lines):"; tail -25 "$OUT/tbls.err"; echo "--- tbls.txt:"; cat "$OUT/tbls.txt"; false; }
+echo "== a stopped card script doesn't keep running the checks it calls (Tri-Brigade Revolt, a stuck self-play game of 7 Dec)"
+# the opponent answering Tri-Brigade Arms Mouser: Revolt's activation check tries every set of Beasts
+# in the GY against every Tri-Brigade Link; it took 20-140 s, each nested check running on after the
+# time was up (27,000-53,000 "script ran too long"); now about 2,000 and a few seconds
+YGOE_LOG=1 timeout 200 build/ygoe-cli simreplay examples/sim_stuck_revolt.json --at 79 --bot normal --iterations 300 \
+  > "$OUT/revolt.txt" 2> "$OUT/revolt.err"
+grep -q "> P0 chain:" "$OUT/revolt.txt"
+grep -q "a card script ran too long and was stopped" "$OUT/revolt.err"
+n=$(grep -c "script ran too long" "$OUT/revolt.err" || true)
+echo "  stopped checks: $n"
+[ "$n" -lt 10000 ]
 echo "== rules from Filippo's notes (3 Dec): Set the negation first, Evil Box's timing, Ogre on Perfect Toon World, Draw Phase plays"
 # a real game: Angelechy going to the End Phase with Verdict in hand Sets it first
 YGOE_RULES=1 build/ygoe-cli simreplay examples/sim_set_verdict.json --at 81 --bot normal --iterations 300 > "$OUT/notes_verdict.txt" 2> "$OUT/notes_verdict_rules.txt"

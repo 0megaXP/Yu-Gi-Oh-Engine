@@ -3,6 +3,8 @@
 # 1000 assets; at 1000 every upload fails): replays-* (all) and inputs-*, local-pos-*,
 # local-pol-*, local-sims-* older than a day into one archive each (tools/ml/compact.py: read like the files
 # they replace), and local-newpieces-* into one library file (the pool job merges and deletes it).
+# The stuck and slow games (ci-stuck-*, local-slow-*: replays kept only to look into, training
+# doesn't read them) are deleted after 7 days.
 # Needs GH_TOKEN with contents: write; run from the repository root.
 set -uo pipefail
 REPO=${GITHUB_REPOSITORY:-0megaXP/Yu-Gi-Oh-Engine}
@@ -70,6 +72,13 @@ PY
     [ -n "$first" ] && [ -f "$d/${first#* }" ] && gh release upload ml-data "$d/${first#* }" -R "$REPO" || true
   fi
 }
+
+week=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+for prefix in ci-stuck- local-slow-; do
+  awk -v p="$prefix" -v c="$week" 'index($2, p) == 1 && $3 < c {print $1}' "$W/assets.txt" > "$W/old-$prefix.list"
+  delete_ids < "$W/old-$prefix.list"
+  echo "$prefix: $(wc -l < "$W/old-$prefix.list") older than 7 days deleted"
+done
 
 pack replays- replays-0-archive.jsonl.gz replays all
 pack local-newpieces- local-newpieces-0-archive.json pieces all

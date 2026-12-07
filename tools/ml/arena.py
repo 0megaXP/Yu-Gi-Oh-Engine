@@ -14,9 +14,14 @@ a candidate: the next runs test the same part again (not a new one) and its pair
 (--pending: the pairs of the earlier runs, written by --out-pending), for up to MAX_RUNS runs.
 
   keep:    at least 20 pairs, average >= 0.51 and more than 1.5 standard errors above 0.5
-           (stricter than one look needs, since a candidate is looked at up to 4 times)
-  reject:  average more than 1.5 standard errors below 0.5, or MAX_RUNS runs without a keep
+           (stricter than one look needs, since a candidate is looked at several times)
+  reject:  average more than 1.5 standard errors below 0.5; or, from its 2nd run, more than 1
+           standard error below (clearly behind: the arena's time goes to the others); or
+           MAX_RUNS runs without a keep while behind or even, LONG_RUNS while ahead
   pending: otherwise (tested again next run; its pairs carry on when another part is kept)
+
+A part ahead after MAX_RUNS runs gets up to LONG_RUNS (7 Dec: the half-strength value network was
+rejected at 0.524 after 160 pairs; a gain that small needs about 300 pairs to show).
 """
 import argparse
 import glob
@@ -26,6 +31,7 @@ import os
 import re
 
 MAX_RUNS = 4
+LONG_RUNS = 8
 
 
 def stats(pairs):
@@ -48,7 +54,8 @@ def decide(results, earlier=None):
     n, mean, se = stats(pairs)
     if n >= 20 and mean >= 0.51 and mean - 1.5 * se > 0.5:
         decision = "keep"
-    elif (n >= 20 and mean + 1.5 * se < 0.5) or runs >= MAX_RUNS:
+    elif (n >= 20 and mean + 1.5 * se < 0.5) or (runs >= 2 and n >= 20 and mean + se < 0.5) \
+            or (runs >= MAX_RUNS and mean <= 0.5) or runs >= LONG_RUNS:
         decision = "reject"
     else:
         decision = "pending"

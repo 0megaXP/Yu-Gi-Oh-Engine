@@ -1,0 +1,28 @@
+diff --git a/interpreter.cpp b/interpreter.cpp
+index 98b259f..6235413 100644
+--- a/interpreter.cpp
++++ b/interpreter.cpp
+@@ -386,6 +386,23 @@ void interpreter::push_param(lua_State* L, bool is_coroutine) {
+ 	params.clear();
+ }
+ inline int interpreter::call_lua(lua_State* L, int nargs, int nresults) {
++	// ygoe: past the deadline, a check isn't started at all. A script that loops over a big group
++	// (Tri-Brigade Revolt trying every set of Beasts against every Tri-Brigade Link) calls the
++	// core's checks many thousands of times; each would run until the hook stopped it and fail,
++	// and the script would go on to the next one, so one stopped script took minutes.
++	if(script_deadline_ns != 0 && now_ns() >= script_deadline_ns) {
++		// (the time may have run out in the core's own code, where the hook doesn't see it)
++		budget_hit();
++		if(!budget_reported) {
++			budget_reported = true;
++			luaL_traceback(L, L, "a card script ran too long and was stopped (its check counts as failed)", 1);
++			pduel->handle_message(lua_tostring(L, -1), OCG_LOG_TYPE_ERROR);
++			lua_pop(L, 1);
++		}
++		lua_pop(L, nargs + 1);
++		lua_pushstring(L, "script ran too long");
++		return LUA_ERRRUN;
++	}
+ 	++no_action;
+ 	++call_depth;
+ 	/*
