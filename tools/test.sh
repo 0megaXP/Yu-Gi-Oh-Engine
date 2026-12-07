@@ -119,15 +119,16 @@ YGOE_LOG=1 timeout 400 build/ygoe-cli simreplay examples/sim_stuck_toon_bls.json
 grep -q "> P0 chain:" "$OUT/tbls.txt"
 echo "== a stopped card script doesn't keep running the checks it calls (Tri-Brigade Revolt, a stuck self-play game of 7 Dec)"
 # the opponent answering Tri-Brigade Arms Mouser: Revolt's activation check tries every set of Beasts
-# in the GY against every Tri-Brigade Link; it took 20-140 s, each nested check running on after the
-# time was up (27,000-53,000 "script ran too long"); now about 2,000 and a few seconds
-YGOE_LOG=1 timeout 200 build/ygoe-cli simreplay examples/sim_stuck_revolt.json --at 79 --bot normal --iterations 300 \
-  > "$OUT/revolt.txt" 2> "$OUT/revolt.err"
+# in the GY against every Tri-Brigade Link. Before patch 0007 each check it called ran on after the
+# time was up, and the decision took 20-140 s here (minutes in CI: a stuck game); now a few seconds
+timeout 60 build/ygoe-cli simreplay examples/sim_stuck_revolt.json --at 79 --bot normal --iterations 300 \
+  > "$OUT/revolt.txt" 2> /dev/null
 grep -q "> P0 chain:" "$OUT/revolt.txt"
-grep -q "a card script ran too long and was stopped" "$OUT/revolt.err"
-n=$(grep -c "script ran too long" "$OUT/revolt.err" || true)
-echo "  stopped checks: $n"
-[ "$n" -lt 10000 ]
+# the stop itself, with the shortest time a script may run (a fast machine may finish within 1 s)
+YGOE_SCRIPT_MS=10 YGOE_LOG=1 timeout 60 build/ygoe-cli simreplay examples/sim_stuck_revolt.json --at 79 --bot normal \
+  --iterations 300 > "$OUT/revolt10.txt" 2> "$OUT/revolt10.err"
+grep -q "> P0 chain:" "$OUT/revolt10.txt"
+grep -q "a card script ran too long and was stopped" "$OUT/revolt10.err"
 echo "== rules from Filippo's notes (3 Dec): Set the negation first, Evil Box's timing, Ogre on Perfect Toon World, Draw Phase plays"
 # a real game: Angelechy going to the End Phase with Verdict in hand Sets it first
 YGOE_RULES=1 build/ygoe-cli simreplay examples/sim_set_verdict.json --at 81 --bot normal --iterations 300 > "$OUT/notes_verdict.txt" 2> "$OUT/notes_verdict_rules.txt"
