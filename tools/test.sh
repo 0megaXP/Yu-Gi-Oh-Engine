@@ -136,9 +136,13 @@ echo "== a stopped card script doesn't keep running the checks it calls (Tri-Bri
 timeout 60 build/ygoe-cli simreplay examples/sim_stuck_revolt.json --at 79 --bot normal --iterations 300 \
   > "$OUT/revolt.txt" 2> /dev/null
 grep -q "> P0 chain:" "$OUT/revolt.txt"
-# the stop itself, with the shortest time a script may run (a fast machine may finish within 1 s)
+# the stop itself, with the shortest time a script may run (a fast machine may finish within 1 s), and
+# without the learned models (the positions the search reaches, and so whether one makes Revolt's check
+# long, depend on them, and every Learn run changes them: it failed in CI after one did, 8 Dec)
+rm -rf "$OUT/fixdata" && cp -r data "$OUT/fixdata"
+rm -f "$OUT/fixdata/policy.json" "$OUT/fixdata/value_net.json" "$OUT"/fixdata/eval_params*.json "$OUT"/fixdata/nonengine_*.json
 YGOE_SCRIPT_MS=10 YGOE_LOG=1 timeout 60 build/ygoe-cli simreplay examples/sim_stuck_revolt.json --at 79 --bot normal \
-  --iterations 300 > "$OUT/revolt10.txt" 2> "$OUT/revolt10.err"
+  --iterations 300 --data "$OUT/fixdata" > "$OUT/revolt10.txt" 2> "$OUT/revolt10.err"
 grep -q "> P0 chain:" "$OUT/revolt10.txt"
 grep -q "a card script ran too long and was stopped" "$OUT/revolt10.err"
 echo "== rules from Filippo's notes (3 Dec): Set the negation first, Evil Box's timing, Ogre on Perfect Toon World, Draw Phase plays"
