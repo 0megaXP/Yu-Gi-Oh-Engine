@@ -543,6 +543,7 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 		run_workers(std::min<unsigned>(threads, static_cast<unsigned>(std::max<size_t>(1, order.size()))), work);
 	}
 
+	std::vector<std::vector<Step>> replies;  // per point: the search's best play after the hit
 	// The worst hits of each hand trap on each line, played on with a short search of their own:
 	// the few playouts above follow the line's later steps, and a line whose answer to the hit is a
 	// different play (Regina after a stopped Lucina) needs a search to find it. Likeliest hand traps first.
@@ -558,6 +559,7 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 				todo.push_back({-chance[key.second], v[k]});
 		}
 		std::stable_sort(todo.begin(), todo.end(), [](auto& a, auto& b) { return a.first < b.first; });
+		replies.assign(points.size(), {});
 		int refined = 0;
 		for(size_t k = 0; k < todo.size() && !stopped(); ++k) {
 			const size_t i = todo[k].second;
@@ -573,7 +575,10 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 			auto so = run({r}, me, sc);
 			for(const auto& m : so.moves)
 				for(const auto& t : m.best)
-					value[i] = std::max(value[i], t.reward);
+					if(t.reward > value[i]) {
+						value[i] = t.reward;
+						replies[i] = t.steps;
+					}
 			++refined;
 		}
 		if(dbg)
@@ -599,6 +604,8 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 					if(points[i].cand == c && points[i].sid == sid && value[i] >= 0 && cl->second - value[i] > hit.damage) {
 						hit.damage = cl->second - value[i];
 						hit.where = points[i].hit;
+						hit.at = points[i].at;
+						hit.reply = i < replies.size() ? replies[i] : std::vector<Step>{};
 					}
 			oc.held -= ch * hit.damage;
 			oc.hits.push_back(std::move(hit));

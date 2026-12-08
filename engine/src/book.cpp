@@ -1,0 +1,395 @@
+#include "book.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <locale>
+#include <map>
+#include <set>
+#include <sstream>
+
+#include "evaluate.h"
+#include "guess.h"
+#include "json.h"
+
+namespace ygoe {
+
+namespace {
+
+bool subset_of(const std::vector<uint32_t>& small, const std::vector<uint32_t>& big) {
+	// both sorted, copies counted
+	return std::includes(big.begin(), big.end(), small.begin(), small.end());
+}
+
+std::string num(double v) {
+	char b[32];
+	std::snprintf(b, sizeof b, "%.4f", v);
+	return b;
+}
+
+std::string step_json(const CardDB& db, const Step& s) {
+	std::string o = "{\"p\":" + std::to_string(s.player) + ",\"t\":" + std::to_string(static_cast<int>(s.type)) +
+	                ",\"k\":" + std::to_string(static_cast<int>(s.kind)) + ",\"l\":" + json::quote(s.label);
+	if(s.minor)
+		o += ",\"m\":1";
+	if(s.answer)
+		o += ",\"a\":1";
+	if(s.code)
+		o += ",\"c\":" + std::to_string(db.official_id(s.code));
+	if(s.loc)
+		o += ",\"o\":" + std::to_string(s.loc);
+	if(s.hint)
+		o += ",\"h\":" + std::to_string(s.hint);
+	return o + "}";
+}
+
+Step step_from(const CardDB& db, const json::Value& v) {
+	Step s;
+	s.player = static_cast<uint8_t>(v["p"].integer(0));
+	s.type = static_cast<DecisionType>(v["t"].integer(0));
+	s.kind = static_cast<OptKind>(v["k"].integer(static_cast<int>(OptKind::Choose)));
+	s.label = v["l"].str();
+	s.minor = v["m"].integer(0) != 0;
+	s.answer = v["a"].integer(0) != 0;
+	if(v.has("c"))
+		s.code = db.script_id(static_cast<uint32_t>(v["c"].integer(0)));
+	s.loc = static_cast<uint8_t>(v["o"].integer(0));
+	s.hint = static_cast<uint64_t>(v["h"].integer(0));
+	return s;
+}
+
+std::string steps_json(const CardDB& db, const std::vector<Step>& steps) {
+	std::string o = "[";
+	for(size_t i = 0; i < steps.size(); ++i)
+		o += (i ? "," : "") + step_json(db, steps[i]);
+	return o + "]";
+}
+
+std::string ids_json(const CardDB& db, const std::vector<uint32_t>& ids) {
+	std::string o = "[";
+	for(size_t i = 0; i < ids.size(); ++i)
+		o += (i ? "," : "") + std::to_string(db.official_id(ids[i]));
+	return o + "]";
+}
+
+std::vector<uint32_t> ids_from(const CardDB& db, const json::Value& v) {
+	std::vector<uint32_t> out;
+	for(const auto& x : v.items())
+		out.push_back(db.script_id(static_cast<uint32_t>(x.integer(0))));
+	return out;
+}
+
+int today() {
+	return static_cast<int>(std::chrono::duration_cast<std::chrono::hours>(std::chrono::system_clock::now().time_since_epoch()).count() / 24);
+}
+
+}  // namespace
+
+bool OpeningBook::parse(const CardDB& db, const std::string& text, std::string* err) {
+	const json::Value v = json::Value::parse(text, err);
+	if(!v.is_object())
+		return false;
+	deck = v["deck"].str();
+	entries.clear();
+	for(const auto& e : v["entries"].items()) {
+		BookEntry be;
+		be.key = ids_from(db, e["key"]);
+		std::sort(be.key.begin(), be.key.end());
+		be.filler = ids_from(db, e["filler"]);
+		be.day = static_cast<int>(e["day"].integer(0));
+		be.seconds = e["seconds"].num(0);
+		be.built = e["built"].str();
+		for(const auto& l : e["lines"].items()) {
+			BookLine bl;
+			bl.first = l["first"].str();
+			bl.clean = l["clean"].num(0);
+			bl.held = l["held"].num(0);
+			for(const auto& s : l["steps"].items())
+				bl.steps.push_back(step_from(db, s));
+			for(const auto& h : l["hits"].items()) {
+				BookHit bh;
+				bh.code = db.script_id(static_cast<uint32_t>(h["card"].integer(0)));
+				bh.chance = h["chance"].num(0);
+				bh.damage = h["damage"].num(0);
+				bh.where = h["where"].str();
+				bh.at = static_cast<size_t>(h["at"].integer(0));
+				for(const auto& s : h["reply"].items())
+					bh.reply.push_back(step_from(db, s));
+				bl.hits.push_back(std::move(bh));
+			}
+			be.lines.push_back(std::move(bl));
+		}
+		entries.push_back(std::move(be));
+	}
+	return true;
+}
+
+std::string OpeningBook::to_json(const CardDB& db) const {
+	std::ostringstream o;
+	o.imbue(std::locale::classic());
+	o << "{\"deck\":" << json::quote(deck) << ",\"entries\":[";
+	for(size_t i = 0; i < entries.size(); ++i) {
+		const BookEntry& e = entries[i];
+		o << (i ? ",\n" : "\n") << "{\"key\":" << ids_json(db, e.key) << ",\"filler\":" << ids_json(db, e.filler) << ",\"day\":" << e.day
+		  << ",\"seconds\":" << num(e.seconds) << ",\"built\":" << json::quote(e.built) << ",\"lines\":[";
+		for(size_t j = 0; j < e.lines.size(); ++j) {
+			const BookLine& l = e.lines[j];
+			o << (j ? "," : "") << "{\"first\":" << json::quote(l.first) << ",\"clean\":" << num(l.clean) << ",\"held\":" << num(l.held)
+			  << ",\"steps\":" << steps_json(db, l.steps) << ",\"hits\":[";
+			for(size_t k = 0; k < l.hits.size(); ++k) {
+				const BookHit& h = l.hits[k];
+				o << (k ? "," : "") << "{\"card\":" << db.official_id(h.code) << ",\"chance\":" << num(h.chance) << ",\"damage\":" << num(h.damage)
+				  << ",\"where\":" << json::quote(h.where) << ",\"at\":" << h.at << ",\"reply\":" << steps_json(db, h.reply) << "}";
+			}
+			o << "]}";
+		}
+		o << "]}";
+	}
+	o << "\n]}\n";
+	return o.str();
+}
+
+void OpeningBook::put(BookEntry e) {
+	std::sort(e.key.begin(), e.key.end());
+	for(auto& x : entries)
+		if(x.key == e.key) {
+			x = std::move(e);
+			return;
+		}
+	entries.push_back(std::move(e));
+}
+
+const BookEntry* OpeningBook::exact(const std::vector<uint32_t>& key) const {
+	for(const auto& e : entries)
+		if(e.key == key)
+			return &e;
+	return nullptr;
+}
+
+const BookEntry* OpeningBook::find(const std::vector<uint32_t>& hand_key, bool* is_exact) const {
+	if(is_exact)
+		*is_exact = false;
+	if(const BookEntry* e = exact(hand_key)) {
+		if(is_exact)
+			*is_exact = true;
+		return e;
+	}
+	const BookEntry* best = nullptr;
+	for(const auto& e : entries) {
+		if(e.key.empty() || e.lines.empty() || !subset_of(e.key, hand_key))
+			continue;
+		if(!best || e.key.size() > best->key.size() ||
+		   (e.key.size() == best->key.size() && e.lines.front().held > best->lines.front().held))
+			best = &e;
+	}
+	return best;
+}
+
+std::vector<uint32_t> engine_key(const CardDB& db, const Evaluator& ev, uint8_t player, const std::vector<uint32_t>& cards) {
+	std::vector<uint32_t> key;
+	for(uint32_t c : cards) {
+		if(!c)
+			continue;
+		const CardRole& r = ev.role(player, c);
+		if(r.engine)
+			key.push_back(db.script_id(c));
+	}
+	std::sort(key.begin(), key.end());
+	return key;
+}
+
+std::pair<double, double> HandKeys::coverage(const OpeningBook& book) const {
+	if(sampled.empty())
+		return {0, 0};
+	int ex = 0, any = 0;
+	for(const auto& k : sampled) {
+		if(k.empty())
+			continue;
+		bool is_exact = false;
+		if(book.find(k, &is_exact)) {
+			++any;
+			ex += is_exact;
+		}
+	}
+	return {double(ex) / sampled.size(), double(any) / sampled.size()};
+}
+
+HandKeys opening_keys(const CardDB& db, const Evaluator& ev, const Deck& deck, int hand_size, int samples, uint64_t seed) {
+	HandKeys hk;
+	hk.samples = samples;
+	std::mt19937_64 rng(seed);
+	std::vector<uint32_t> main = deck.main;
+	std::map<std::vector<uint32_t>, int> count;
+	for(int i = 0; i < samples && main.size() >= static_cast<size_t>(hand_size); ++i) {
+		std::shuffle(main.begin(), main.end(), rng);
+		std::vector<uint32_t> hand(main.begin(), main.begin() + hand_size);
+		auto k = engine_key(db, ev, 0, hand);
+		hk.sampled.push_back(k);
+		if(!k.empty())
+			++count[k];
+	}
+	std::vector<HandKey> all;
+	for(const auto& [k, n] : count)
+		all.push_back({k, n, 0});
+	for(auto& a : all)
+		for(const auto& [k, n] : count)
+			if(k.size() >= a.key.size() && subset_of(a.key, k))
+				a.covers += n;
+	std::vector<HandKey> small, big;
+	for(auto& a : all)
+		(a.key.size() <= 2 ? small : big).push_back(a);
+	std::stable_sort(small.begin(), small.end(), [](const HandKey& a, const HandKey& b) { return a.covers > b.covers; });
+	std::stable_sort(big.begin(), big.end(), [](const HandKey& a, const HandKey& b) { return a.exact > b.exact; });
+	hk.keys = std::move(small);
+	hk.keys.insert(hk.keys.end(), big.begin(), big.end());
+	// the filler: the deck's non-engine cards, most copies first
+	std::map<uint32_t, int> other;
+	for(uint32_t c : deck.main)
+		if(!ev.role(0, c).engine)
+			++other[db.script_id(c)];
+	std::vector<std::pair<int, uint32_t>> by;
+	for(const auto& [c, n] : other)
+		by.push_back({-n, c});
+	std::sort(by.begin(), by.end());
+	// different cards first (a hand of three Ash is no one's), then the second copies, and so on
+	for(int round = 1; round <= 3; ++round)
+		for(const auto& [n, c] : by)
+			if(-n >= round)
+				hk.filler.push_back(c);
+	return hk;
+}
+
+BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& deck, const std::vector<uint32_t>& key,
+                           const std::vector<uint32_t>& filler, const SearchConfig& base, double seconds, uint64_t seed,
+                           const std::function<void(const std::string&)>& log) {
+	BookEntry entry;
+	entry.key = key;
+	std::sort(entry.key.begin(), entry.key.end());
+	entry.day = today();
+	entry.seconds = seconds;
+	const auto t0 = std::chrono::steady_clock::now();
+	auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+
+	// the hand: the key's cards, then the filler (5 in all)
+	Scenario sc;
+	sc.decks[0] = deck;
+	sc.me = 0;
+	sc.knowledge = Knowledge::Real;
+	sc.seed = seed;
+	for(uint32_t c : entry.key)
+		sc.hand[0].push_back(db.official_id(c));
+	for(size_t i = 0; i < filler.size() && sc.hand[0].size() < 5; ++i) {
+		entry.filler.push_back(filler[i]);
+		sc.hand[0].push_back(db.official_id(filler[i]));
+	}
+	sc.hand_known[1] = false;
+	sc.hand_size[1] = 5;
+	// their decks: the format's, by how often each is met
+	std::vector<Deck> theirs;
+	const auto lib = db.deck_library();
+	std::mt19937_64 rng(seed * 0x9E3779B97F4A7C15ull + 17);
+	const int samples = 12;
+	if(lib && !lib->empty()) {
+		std::vector<double> w;
+		for(const auto& d : lib->decks())
+			w.push_back(d.weight);
+		std::discrete_distribution<size_t> pick(w.begin(), w.end());
+		for(int i = 0; i < samples; ++i) {
+			const auto& d = lib->decks()[pick(rng)];
+			Deck dk;
+			dk.name = d.name;
+			for(const auto& [sid, n] : d.main)
+				for(int k = 0; k < n; ++k)
+					dk.main.push_back(db.official_id(sid));
+			theirs.push_back(std::move(dk));
+		}
+	} else {
+		theirs.assign(samples, deck);  // no library: the mirror
+	}
+	std::vector<RootState> roots;
+	for(int i = 0; i < samples; ++i) {
+		Scenario s = sc;
+		s.decks[1] = theirs[static_cast<size_t>(i)];
+		roots.push_back({make_setup(s, static_cast<uint64_t>(i)), {}});
+	}
+	sc.decks[1] = theirs.front();
+	Evaluator eval(db, sc.decks[0], sc.decks[1]);
+	Searcher searcher(db, scripts, eval, declare_pool(sc));
+	SearchConfig cfg = base;
+	cfg.horizon_turns = 1;
+	cfg.seed = seed;
+	if(cfg.iterations < 100000)
+		cfg.iterations = 100000;  // (time decides)
+
+	// a search over the whole turn first, for lines to start from
+	std::vector<Trajectory> seeds;
+	{
+		SearchConfig c = cfg;
+		c.seconds = seconds * 0.15;
+		auto out = searcher.run(roots, 0, c);
+		for(const auto& m : out.my_moves)
+			for(const auto& t : m.best)
+				seeds.push_back(t);
+		for(const auto& m : out.moves)
+			for(const auto& t : m.best)
+				seeds.push_back(t);
+	}
+	auto checks = searcher.check_openers(roots, 0, cfg, seeds, std::max(1.0, seconds - elapsed()), 4);
+	if(checks.empty()) {
+		// one way to start (or no hand trap anywhere): its line, planned
+		auto starts = searcher.list_openers(roots[0], 0, cfg);
+		Trajectory best;
+		for(const auto& t : seeds)
+			if(first_action(t, 0) != "Pass" && (best.steps.empty() || t.reward > best.reward))
+				best = t;
+		if(!starts.empty() || !best.steps.empty()) {
+			Trajectory line = best.steps.empty() ? starts.front().prefix : best;
+			const size_t keep = best.steps.empty() ? line.steps.size() : 0;
+			line.root = 0;
+			if(searcher.plan_opener(roots[0], line, keep, 0, cfg, std::max(1.0, seconds - elapsed()), 2)) {
+				OpenerCheck oc;
+				oc.label = first_action(line, 0);
+				oc.line = line;
+				oc.clean = oc.held = line.reward;
+				checks.push_back(std::move(oc));
+			}
+		}
+	}
+	for(const auto& oc : checks) {
+		if(entry.lines.size() >= 3)
+			break;
+		BookLine bl;
+		bl.first = oc.label;
+		bl.clean = oc.clean;
+		bl.held = oc.held;
+		bl.steps = oc.line.steps;
+		for(const auto& h : oc.hits) {
+			BookHit bh;
+			bh.code = h.code;
+			bh.chance = h.chance;
+			bh.damage = h.damage;
+			bh.where = h.where;
+			bh.at = h.at;
+			bh.reply = h.reply;
+			bl.hits.push_back(std::move(bh));
+		}
+		entry.lines.push_back(std::move(bl));
+	}
+	if(log) {
+		std::string k;
+		for(uint32_t c : entry.key)
+			k += (k.empty() ? "" : ", ") + db.name(c);
+		char b[160];
+		std::snprintf(b, sizeof b, " (%.0fs):", elapsed());
+		std::string msg = "[" + k + "]" + b;
+		for(const auto& l : entry.lines) {
+			char s[64];
+			std::snprintf(s, sizeof s, " %.3f held / %.3f clean ", l.held, l.clean);
+			msg += s + l.first.substr(0, 60) + ";";
+		}
+		log(msg);
+	}
+	return entry;
+}
+
+}  // namespace ygoe

@@ -1,0 +1,101 @@
+// The opening book: each deck's best going-first lines for its opening hands, worked out ahead of
+// time with minutes per hand (in the Learn runs), and looked up by the bots and the app.
+//
+// Planning a whole combo in the few seconds a bot has isn't steady enough to choose between first
+// plays (8 Dec: the same first play, planned four times with 8 s each on GitHub's 4-core runner,
+// scored anywhere in a 0.12-0.17 range; Filippo's Elfnote hand, Lucina first or Regina's quick
+// Summon first, differs by less). An entry is keyed by the deck's engine cards in the hand (hand
+// traps and other non-engine cards are left out: the line doesn't use them). It holds the best few
+// first plays, each with its line (the opponent passing), its end of turn, the end counting the
+// format's hand traps (weighted by how often they're played), and per hand trap what it costs,
+// where, and the line to switch to after it.
+//
+// A hand without an entry of its own uses the entry with the most engine cards whose key is inside
+// it: that line still works, the planner adds the rest (see find()).
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "carddb.h"
+#include "deck.h"
+#include "search.h"
+
+namespace ygoe {
+
+class Evaluator;
+class PieceGuide;
+
+struct BookHit {
+	uint32_t code = 0;      // the hand trap (script id)
+	double chance = 0;      // that it's the one they hold
+	double damage = 0;      // end of turn lost to its worst hit
+	std::string where;      // the step it hits worst
+	size_t at = 0;          // line steps played when it hits there
+	std::vector<Step> reply;  // the line to switch to after it
+};
+
+struct BookLine {
+	std::string first;      // the first play
+	double clean = 0, held = 0;
+	std::vector<Step> steps;  // from the start of the turn, the opponent passing
+	std::vector<BookHit> hits;
+};
+
+struct BookEntry {
+	std::vector<uint32_t> key;     // engine cards in the hand (script ids, sorted)
+	std::vector<uint32_t> filler;  // the other cards of the hand it was built with (script ids)
+	std::vector<BookLine> lines;   // best first (by held)
+	int day = 0;                   // the day it was built (days since 1970, UTC)
+	double seconds = 0;            // its budget
+	std::string built;             // the run / commit that built it
+};
+
+class OpeningBook {
+public:
+	std::string deck;  // the deck it was built for (name)
+	std::vector<BookEntry> entries;
+	bool parse(const CardDB& db, const std::string& json_text, std::string* err = nullptr);
+	std::string to_json(const CardDB& db) const;
+	// Adds or replaces the entry with the same key.
+	void put(BookEntry e);
+	const BookEntry* exact(const std::vector<uint32_t>& key) const;
+	// The entry for a hand with these engine cards: its own, else the one with the most engine cards
+	// whose key is inside it (null: none). `is_exact` says which.
+	const BookEntry* find(const std::vector<uint32_t>& hand_key, bool* is_exact = nullptr) const;
+	size_t size() const { return entries.size(); }
+};
+
+// The deck's engine cards among `cards` (script ids, sorted, copies kept): the key of a hand.
+std::vector<uint32_t> engine_key(const CardDB& db, const Evaluator& ev, uint8_t player, const std::vector<uint32_t>& cards);
+
+// The keys of a deck's opening hands, in the order they're worth building: first the keys of one or
+// two engine cards (most other hands contain one), by how many sampled hands contain them, then the
+// rest by how many hands are exactly them.
+struct HandKey {
+	std::vector<uint32_t> key;
+	int exact = 0;   // sampled hands whose key it is
+	int covers = 0;  // sampled hands whose key contains it
+};
+struct HandKeys {
+	int samples = 0;
+	std::vector<HandKey> keys;
+	// The non-engine cards most played (script ids, by copies): what a hand built for a key is filled with.
+	std::vector<uint32_t> filler;
+	// Share of the sampled hands with an exact entry, and with an exact or subset entry, in `book`.
+	std::pair<double, double> coverage(const OpeningBook& book) const;
+	std::vector<std::vector<uint32_t>> sampled;  // each sampled hand's key (for coverage)
+};
+HandKeys opening_keys(const CardDB& db, const Evaluator& ev, const Deck& deck, int hand_size, int samples, uint64_t seed);
+
+// Builds the entry for `key` going first with `deck`: a hand of the key's cards filled with
+// `filler`, the opponent's hidden hand drawn from the format's decks (the deck library, by how often
+// each is met), the first plays found and judged against their hand traps for up to `seconds`.
+BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& deck, const std::vector<uint32_t>& key,
+                           const std::vector<uint32_t>& filler, const SearchConfig& base, double seconds, uint64_t seed,
+                           const std::function<void(const std::string&)>& log = {});
+
+}  // namespace ygoe

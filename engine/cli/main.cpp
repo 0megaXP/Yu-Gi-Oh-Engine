@@ -26,6 +26,8 @@
 #include <string>
 
 #include "analyze.h"
+#include "book.h"
+#include "evaluate.h"
 #include "json.h"
 #include "api.h"
 #include "follow.h"
@@ -99,6 +101,9 @@ int usage() {
 	             "                   [--lines K] [--verify-iterations N] [--no-verify] [--json] [--out FILE]\n"
 	             "  ygoe-cli openers <state.txt> [--library lib.json] [--top 4] [--only a,b] [--repeat 4] [--plan-seconds 8] [--lines]\n"
 	             "                   (how steadily the line after each way to start the turn is found)\n"
+	             "  ygoe-cli book-keys <deck.ydk> [--top 30] [--book book.json]   (the opening hands' keys, in build order)\n"
+	             "  ygoe-cli book <deck.ydk> [--book old.json] [--out book.json] [--minutes 70] [--per-key 60] [--library lib.json] [--only a,b]\n"
+	             "                   (the opening book: the best going-first lines per hand, book.h)\n"
 	             "  ygoe-cli profile <deck.ydk>\n"
 	             "  ygoe-cli side <mine.ydk> <theirs.ydk> [--simulate N] [--iterations N]\n"
 	             "  ygoe-cli proxy <deck.ydk> [count]\n"
@@ -360,6 +365,116 @@ int cmd_openers(const CardDB& db, ScriptCache& scripts, const Args& a) {
 				std::printf("      | %s\n", l.substr(0, 150).c_str());
 		std::fflush(stdout);
 	}
+	return 0;
+}
+
+// book-keys <deck.ydk> [--samples 20000] [--top 30] [--book book.json]: the keys of the deck's opening
+// hands (its engine cards), in the order the book builds them, with the share of hands each covers.
+// book <deck.ydk> [--book old.json] [--out book.json] [--minutes 70] [--per-key 60] [--refresh 0.1]
+//   [--library lib.json] [--only "card,card"] [--max-keys N] [--built name] [--seed S]: the opening
+//   book (book.h): entries for the keys not in --book yet, in order, until --minutes (--refresh of
+//   the time rebuilds the oldest entries). Saved after each entry.
+int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_only) {
+	if(a.pos.size() < 2)
+		return usage();
+	Deck deck;
+	std::string err;
+	if(!load_ydk(a.pos[1], deck, &err)) {
+		std::fprintf(stderr, "%s\n", err.c_str());
+		return 1;
+	}
+	Evaluator ev(db, deck, deck);
+	const uint64_t seed = std::stoull(a.get("seed", "1"));
+	auto hk = opening_keys(db, ev, deck, 5, std::stoi(a.get("samples", "20000")), seed);
+	OpeningBook book;
+	book.deck = deck.name;
+	if(a.has("book")) {
+		std::ifstream f(a.get("book", ""));
+		std::stringstream ss;
+		ss << f.rdbuf();
+		if(!ss.str().empty() && !book.parse(db, ss.str(), &err))
+			std::fprintf(stderr, "can't read %s: %s\n", a.get("book", "").c_str(), err.c_str());
+		book.deck = deck.name;
+	}
+	auto names = [&](const std::vector<uint32_t>& k) {
+		std::string o;
+		for(uint32_t c : k)
+			o += (o.empty() ? "" : ", ") + db.name(c);
+		return o;
+	};
+	auto report = [&](const char* what) {
+		auto [ex, any] = hk.coverage(book);
+		std::printf("%s: %zu entries; %.0f%% of opening hands have their own, %.0f%% their own or one for part of their engine cards\n",
+		            what, book.size(), 100 * ex, 100 * any);
+	};
+	if(keys_only) {
+		const int top = std::stoi(a.get("top", "30"));
+		int empty = 0;
+		for(const auto& k : hk.sampled)
+			empty += k.empty();
+		std::printf("%zu keys from %d sampled hands (%d with no engine card)\n", hk.keys.size(), hk.samples, empty);
+		for(int i = 0; i < top && i < static_cast<int>(hk.keys.size()); ++i)
+			std::printf("%4d  exact %5.1f%%  in %5.1f%%  %s%s\n", i + 1, 100.0 * hk.keys[i].exact / hk.samples, 100.0 * hk.keys[i].covers / hk.samples,
+			            names(hk.keys[i].key).c_str(), book.exact(hk.keys[i].key) ? "  [in the book]" : "");
+		report("book");
+		return 0;
+	}
+	SearchConfig cfg = search_config(a);
+	if(a.has("library")) {
+		std::ifstream lf(a.get("library", ""));
+		std::stringstream ls;
+		ls << lf.rdbuf();
+		auto v = json::Value::parse(ls.str());
+		cfg.guide = std::make_shared<PieceGuide>(parse_library(db, v.is_array() ? v : v["library"]), &db);
+	}
+	const double budget = std::stod(a.get("minutes", "70")) * 60, per_key = std::stod(a.get("per-key", "60"));
+	const double refresh = std::stod(a.get("refresh", "0.1"));
+	const int max_keys = std::stoi(a.get("max-keys", "100000"));
+	const std::string out = a.get("out", "book.json"), built = a.get("built", "");
+	// (the hands are sampled with --seed; --build-seed changes only the searches: the same keys built anew)
+	const uint64_t build_seed = std::stoull(a.get("build-seed", a.get("seed", "1")));
+	const auto t0 = std::chrono::steady_clock::now();
+	auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+	std::vector<std::vector<uint32_t>> todo;
+	if(a.has("only")) {
+		std::vector<uint32_t> k;
+		std::stringstream os(a.get("only", ""));
+		for(std::string x; std::getline(os, x, ',');)
+			if(uint32_t c = resolve_card(db, x, deck.main))
+				k.push_back(db.script_id(c));
+		std::sort(k.begin(), k.end());
+		todo.push_back(k);
+	} else {
+		// the oldest entries first for the refresh share, then the keys not in the book, in order
+		std::vector<const BookEntry*> old;
+		for(const auto& e : book.entries)
+			old.push_back(&e);
+		std::stable_sort(old.begin(), old.end(), [](const BookEntry* x, const BookEntry* y) { return x->day < y->day; });
+		const size_t n_refresh = static_cast<size_t>(budget * refresh / per_key);
+		for(size_t i = 0; i < old.size() && i < n_refresh; ++i)
+			todo.push_back(old[i]->key);
+		for(const auto& k : hk.keys)
+			if(!book.exact(k.key))
+				todo.push_back(k.key);
+	}
+	int added = 0, rebuilt = 0;
+	report("book before");
+	for(size_t i = 0; i < todo.size() && static_cast<int>(i) < max_keys; ++i) {
+		if(elapsed() + per_key > budget && i > 0)
+			break;
+		const bool had = book.exact(todo[i]) != nullptr;
+		auto e = build_book_entry(db, scripts, deck, todo[i], hk.filler, cfg, per_key, build_seed + i * 7919u,
+		                          [](const std::string& m) { std::printf("%s\n", m.c_str()); std::fflush(stdout); });
+		e.built = built;
+		if(e.lines.empty())
+			continue;
+		book.put(std::move(e));
+		(had ? rebuilt : added)++;
+		std::ofstream(out) << book.to_json(db);
+	}
+	std::ofstream(out) << book.to_json(db);
+	std::printf("%d entries added, %d rebuilt in %.0f min\n", added, rebuilt, elapsed() / 60);
+	report("book");
 	return 0;
 }
 
@@ -763,6 +878,10 @@ int main(int argc, char** argv) {
 		return cmd_analyze(db, scripts, a);
 	if(cmd == "openers")
 		return cmd_openers(db, scripts, a);
+	if(cmd == "book-keys")
+		return cmd_book(db, scripts, a, true);
+	if(cmd == "book")
+		return cmd_book(db, scripts, a, false);
 	if(cmd == "profile")
 		return cmd_profile(db, a);
 	if(cmd == "side")

@@ -155,6 +155,8 @@ struct HandTrapHit {
 	double chance = 0;    // that it is the one they hold (the shares add up to the chance of any)
 	double damage = 0;    // the end of turn lost to its worst hit
 	std::string where;    // the step it hits worst ("" if it never can)
+	size_t at = 0;        // how many of the line's steps `me` had played when it hit there
+	std::vector<Step> reply;  // `me`'s best play after that hit, when a search found one (the switch line)
 };
 // A way to start the turn (Searcher::list_openers): `me`'s first play, open now or, past this
 // window, in Main Phase 1.
