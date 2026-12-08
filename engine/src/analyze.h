@@ -19,6 +19,9 @@ struct AnalysisConfig {
 	bool verify = true;           // phase B: play the opponent's next turn against each end board
 	int verify_iterations = 400;  // per candidate trajectory
 	int verify_trajectories = 2;  // trajectories (different samples) per line
+	// Going into its own turn: the ways to start it judged against the opponent's hand traps for up
+	// to this long (Searcher::check_openers; 0: not, the default until its scores are steady enough).
+	double opener_seconds = 0;
 	// The deck's own value network (learn.h) instead of the format's, when set (null: none).
 	std::shared_ptr<const class ValueNet> value_net;
 	bool value_net_set = false;
@@ -46,6 +49,10 @@ struct LineReport {
 	std::vector<CardSummary> interrupts; // what the board can stop, valued against this opponent
 	std::vector<std::string> opponent_reply;  // the opponent's strongest turn found, with our responses
 	std::vector<CardSummary> board_after;     // the player's cards after the opponent's turn
+	// Against the opponent's hand traps (check_openers): the end of turn counting them (-1: not
+	// judged), and each one that costs the line something: "Effect Veiler (38%): -0.12, on <step>".
+	double held = -1;
+	std::vector<std::string> hand_traps;
 };
 
 struct AnalysisResult {

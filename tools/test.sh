@@ -117,6 +117,18 @@ echo "== a card script that would run for hours doesn't hang the bot (Toon Black
 YGOE_LOG=1 timeout 400 build/ygoe-cli simreplay examples/sim_stuck_toon_bls.json --at 34 --bot normal --iterations 240 \
   > "$OUT/tbls.txt" 2> "$OUT/tbls.err"
 grep -q "> P0 chain:" "$OUT/tbls.txt"
+echo "== the line after a given first play (ygoe-cli openers), and the first plays against the opponent's hand traps"
+# each way to start the turn gets its own planned line (searches from just after it, the planner from
+# the best few); analyze --openers judges them against the hand traps sampled in the opponent's hand
+build/ygoe-cli openers examples/elfnote_lucina_regina.txt --only "Special Summon Elfnote Lucina" --repeat 1 --plan-seconds 3 \
+  --iterations 600 > "$OUT/openers.txt" 2>/dev/null
+cat "$OUT/openers.txt"
+grep -q "Special Summon Elfnote Lucina from hand .* mean 0\.[3-9]" "$OUT/openers.txt"
+build/ygoe-cli analyze examples/elfnote_lucina_regina.txt --iterations 600 --seconds 30 --no-verify --openers 8 --lines 2 \
+  > "$OUT/openers_an.txt" 2>/dev/null
+grep -q "against their hand traps:" "$OUT/openers_an.txt"
+grep -q "Ash Blossom & Joyous Spring (" "$OUT/openers_an.txt"
+
 echo "== a stopped card script doesn't keep running the checks it calls (Tri-Brigade Revolt, a stuck self-play game of 7 Dec)"
 # the opponent answering Tri-Brigade Arms Mouser: Revolt's activation check tries every set of Beasts
 # in the GY against every Tri-Brigade Link. Before patch 0007 each check it called ran on after the

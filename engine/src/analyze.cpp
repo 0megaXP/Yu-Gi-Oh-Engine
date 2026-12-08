@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <sstream>
 
 #include "ocgapi_constants.h"
@@ -170,6 +171,41 @@ AnalysisResult analyze(const CardDB& db, ScriptCache& scripts, const Scenario& s
 		out.my_moves = std::move(merged);
 	}
 
+	// Its own turn: the ways to start it against the opponent's hand traps. Their lines join the
+	// candidates (an opener the search hardly tried gets its own planned line), and the openers that
+	// hold up best are reported first.
+	std::vector<OpenerCheck> openers;
+	if(cfg.opener_seconds > 0 && first_turn_player == sc.me && !(cfg.search.cancel && cfg.search.cancel->load())) {
+		if(log)
+			log("judging the ways to start the turn against the opponent's hand traps");
+		std::vector<Trajectory> seeds;
+		for(const auto& mv : out.my_moves)
+			for(const auto& t : mv.best)
+				seeds.push_back(t);
+		openers = searcher.check_openers(roots, sc.me, a, seeds, cfg.opener_seconds, std::max(4, cfg.lines + 2));
+		for(const auto& oc : openers) {
+			auto it = std::find_if(out.my_moves.begin(), out.my_moves.end(), [&](auto& m) { return m.label == oc.label; });
+			if(it == out.my_moves.end()) {
+				MoveStats m;
+				m.label = oc.label;
+				m.mean = oc.clean;
+				m.best.push_back(oc.line);
+				out.my_moves.push_back(std::move(m));
+			} else if(it->best.empty() || oc.line.reward > it->best.front().reward) {
+				it->best.insert(it->best.begin(), oc.line);
+			}
+		}
+		std::vector<MoveStats> ordered;
+		for(const auto& oc : openers)
+			for(auto& m : out.my_moves)
+				if(m.label == oc.label && !m.best.empty() && std::none_of(ordered.begin(), ordered.end(), [&](auto& o) { return o.label == m.label; }))
+					ordered.push_back(m);
+		for(auto& m : out.my_moves)
+			if(std::none_of(ordered.begin(), ordered.end(), [&](auto& o) { return o.label == m.label; }))
+				ordered.push_back(std::move(m));
+		out.my_moves = std::move(ordered);
+	}
+
 	for(const auto& mv : out.my_moves) {
 		if(static_cast<int>(res.lines.size()) >= cfg.lines)
 			break;
@@ -190,7 +226,17 @@ AnalysisResult analyze(const CardDB& db, ScriptCache& scripts, const Scenario& s
 			line.end_board = summarize_cards(db, end, sc.me);
 			line.interrupts = notes_to_cards(db, ev.notes, sc.me);
 		}
-		line.combined = line.own_turn_score;
+		for(const auto& oc : openers) {
+			if(oc.label != mv.label)
+				continue;
+			// the end of turn counting the hand traps, on this line's own scale
+			line.held = line.own_turn_score - (oc.clean - oc.held);
+			for(const auto& h : oc.hits)
+				if(h.damage > 0.005)
+					line.hand_traps.push_back(db.name(h.code) + " (" + fmt(100 * h.chance, 0) + "%): -" + fmt(100 * h.damage, 0) +
+					                          (h.where.empty() ? "" : ", on " + h.where));
+		}
+		line.combined = line.held >= 0 ? line.held : line.own_turn_score;
 		res.lines.push_back(std::move(line));
 	}
 
@@ -256,7 +302,7 @@ AnalysisResult analyze(const CardDB& db, ScriptCache& scripts, const Scenario& s
 				if(searcher.final_board(vroots[worst->root], *worst, after))
 					line.board_after = summarize_cards(db, after, sc.me);
 			}
-			line.combined = 0.35 * line.own_turn_score + 0.65 * line.after_opponent;
+			line.combined = 0.35 * (line.held >= 0 ? line.held : line.own_turn_score) + 0.65 * line.after_opponent;
 		}
 		std::stable_sort(res.lines.begin(), res.lines.end(), [](auto& x, auto& y) { return x.combined > y.combined; });
 	}
@@ -275,7 +321,7 @@ std::string AnalysisResult::to_json() const {
 		o << (i ? "," : "") << "{\"first_move\":" << json_str(l.first_move) << ",\"moves\":" << json_strings(l.moves)
 		  << ",\"own_turn_score\":" << fmt(l.own_turn_score, 3) << ",\"after_opponent\":" << fmt(l.after_opponent, 3)
 		  << ",\"combined\":" << fmt(l.combined, 3) << ",\"board_value\":" << fmt(l.board_value, 3)
-		  << ",\"visits\":" << l.visits
+		  << ",\"visits\":" << l.visits << ",\"held\":" << fmt(l.held, 3) << ",\"hand_traps\":" << json_strings(l.hand_traps)
 		  << ",\"end_board\":" << json_cards(l.end_board) << ",\"interrupts\":" << json_cards(l.interrupts)
 		  << ",\"opponent_reply\":" << json_strings(l.opponent_reply) << ",\"board_after\":" << json_cards(l.board_after)
 		  << "}";
@@ -300,6 +346,11 @@ std::string AnalysisResult::to_text() const {
 		if(l.after_opponent >= 0)
 			o << ", after their best turn " << fmt(l.after_opponent * 100, 0);
 		o << "; " << l.visits << " visits)\n";
+		if(l.held >= 0) {
+			o << "   against their hand traps: " << fmt(l.held * 100, 0) << "/100 at the end of your turn\n";
+			for(const auto& h : l.hand_traps)
+				o << "     " << h << "\n";
+		}
 		o << "   Line:\n";
 		for(const auto& m : l.moves)
 			o << "     - " << m << "\n";

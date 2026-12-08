@@ -129,6 +129,7 @@ struct SearchConfig {
 	std::shared_ptr<const Policy> policy;
 	// Deck-guide advice for the searching player (see CardPriorities).
 	std::shared_ptr<const CardPriorities> priorities;
+	uint64_t seed = 0;  // mixed into the playouts' random numbers (independent restarts)
 };
 
 struct MoveStats {
@@ -146,6 +147,28 @@ struct SearchOutput {
 	int failures = 0;
 	uint8_t root_player = 0;
 	DecisionType root_type = DecisionType::None;
+};
+
+// One way to start the turn, judged against the opponent's hand traps (Searcher::check_openers).
+struct HandTrapHit {
+	uint32_t code = 0;    // the hand trap (script id)
+	double chance = 0;    // that it is the one they hold (the shares add up to the chance of any)
+	double damage = 0;    // the end of turn lost to its worst hit
+	std::string where;    // the step it hits worst ("" if it never can)
+};
+// A way to start the turn (Searcher::list_openers): `me`'s first play, open now or, past this
+// window, in Main Phase 1.
+struct OpenerStart {
+	std::string label;
+	Trajectory prefix;  // from the root up to and including the play
+	double prior = 0;   // the playout prior's weight for it
+};
+struct OpenerCheck {
+	std::string label;    // the first play
+	Trajectory line;      // the line planned from it, the opponent passing (on roots[line.root])
+	double clean = 0;     // that line's end of turn
+	double held = 0;      // the end of turn counting the hand traps
+	std::vector<HandTrapHit> hits;
 };
 
 class Searcher {
@@ -181,8 +204,10 @@ public:
 	// The puzzle: `arrangements` (combo pieces put in an order, PieceGuide::arrangements) are each
 	// played the same way first, for up to `arrange_seconds`; the best of them and the line is where
 	// the improving starts.
+	// `keep_steps`: the line's first steps are kept as they are (an opener being judged).
 	bool improve_line(const RootState& root, Trajectory& t, uint8_t me, const SearchConfig& cfg, double seconds,
-	                  const std::vector<std::vector<std::string>>* arrangements = nullptr, double arrange_seconds = 0);
+	                  const std::vector<std::vector<std::string>>* arrangements = nullptr, double arrange_seconds = 0,
+	                  size_t keep_steps = 0);
 	// Takes out `player`'s Main Phase plays that do nothing for the end of the turn (the line scores
 	// as well without them): an effect activated just because it can be, a Link Summon that leads
 	// nowhere, a Normal Spell set for no reason. True if `t` changed.
@@ -205,6 +230,21 @@ public:
 	                double* value = nullptr);
 	// Replays a trajectory and returns the board where it stopped.
 	bool final_board(const RootState& root, const Trajectory& t, Board& out, Duel** keep = nullptr);
+	// How the ways to start the turn hold up against the opponent's hand traps (openers.cpp).
+	// Each opener (`me`'s first play of the turn: one from `seeds`, the search's lines, or one of
+	// the plays open now or in Main Phase 1) gets a line planned with the opponent passing. Then each
+	// hand trap the opponent may hold (from their hands in `roots`) hits that line where it hurts
+	// most, and `me` plays on as well as it can. An opener's score: its clean end of turn, less each
+	// hand trap's damage times the chance they hold it. Best first; empty when no sampled hand holds a
+	// hand trap, or there is only one opener.
+	std::vector<OpenerStart> list_openers(const RootState& root, uint8_t me, const SearchConfig& cfg);
+	// The best line of the turn after `line`'s first `keep` steps (an opener), for up to `seconds`:
+	// searches from just after them (`restarts` independent ones, the best kept), then the planner,
+	// those steps kept. `line` keeps its own steps if they end better. False if nothing was found.
+	bool plan_opener(const RootState& root, Trajectory& line, size_t keep, uint8_t me, const SearchConfig& cfg, double seconds,
+	                 int restarts = 2);
+	std::vector<OpenerCheck> check_openers(const std::vector<RootState>& roots, uint8_t me, const SearchConfig& cfg,
+	                                       const std::vector<Trajectory>& seeds, double seconds, int max_openers = 5);
 
 private:
 	// The playout prior for `o` (policy, priorities, the selection rules), as the planner uses it.

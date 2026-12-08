@@ -3,6 +3,7 @@
 #include "live.h"
 #include "pieces.h"
 #include <random>
+#include <optional>
 #include <set>
 
 #include <algorithm>
@@ -329,6 +330,10 @@ bool LiveDuel::respond_option(const Option& answer) {
 	if(who < 2 && opt.code && opt.kind != OptKind::Pass &&
 	   (type == DecisionType::Idle || type == DecisionType::Chain || type == DecisionType::EffectYesNo))
 		last_action_[who] = opt.code;
+	// (a real play of its own this turn: the openers are judged only before it, openers.cpp)
+	if(who < 2 && !minor && (opt.kind == OptKind::Summon || opt.kind == OptKind::SpSummon || opt.kind == OptKind::MSet ||
+	                         opt.kind == OptKind::SSet || opt.kind == OptKind::Activate))
+		acted_turn_[who] = duel_->turn();
 	history_.push_back(opt.response);
 	picked_.clear();
 	track_knowledge();
@@ -1434,9 +1439,56 @@ int LiveDuel::choose(BotLevel level) {
 			}
 		}
 	}
+	// Its own turn, before its first play (its Draw or Standby Phase window with a play open, or Main
+	// Phase 1): the ways to start the turn judged against the opponent's hand traps (openers.cpp). An
+	// opener that keeps a second play when its first is stopped beats one that spends the deck's
+	// resources on a single strong line (Filippo, 8 Dec: Elfnote Regina's quick Summon discarding
+	// Elfnote Lucina going first, where Lucina summons herself for free). When another opener holds up
+	// clearly better than the search's choice, its planned line is played.
+	// (off until its scores are steady enough to act on: YGOE_OPENERS=1 turns it on)
+	auto openers_on = [] { static const bool on = std::getenv("YGOE_OPENERS") != nullptr; return on; };
+	std::optional<Trajectory> opener_line;
+	{
+		const uint32_t ph = duel_->phase();
+		const bool window = d.type == DecisionType::Chain && duel_->chain_depth() == 0 && (ph == PHASE_DRAW || ph == PHASE_STANDBY) &&
+		                    d.options.size() > 1;
+		const bool opener_time = level != BotLevel::Easy && !cancel_ && d.player == duel_->turn_player() &&
+		                         acted_turn_[d.player] != duel_->turn() && opener_turn_[d.player] != duel_->turn() &&
+		                         ((d.type == DecisionType::Idle && ph == PHASE_MAIN1) || window) && openers_on();
+		if(opener_time) {
+			opener_turn_[d.player] = duel_->turn();
+			const double scale = iterations_ > 0 ? std::min(1.0, iterations_ / (level == BotLevel::Strong ? 2500.0 : 800.0)) : 1.0;
+			const double secs = (level == BotLevel::Strong ? 6.0 : 3.0) * scale;
+			std::vector<Trajectory> seeds;
+			for(const auto& m : out.moves)
+				for(const auto& t : m.best)
+					seeds.push_back(t);
+			// more guesses of their hand than the search's, for the chance of each hand trap
+			std::vector<RootState> oroots = roots;
+			auto extra = hidden_roots(d.player, 8);
+			oroots.insert(oroots.end(), extra.begin(), extra.end());
+			const auto checks = searcher_->check_openers(oroots, d.player, cfg, seeds, secs, level == BotLevel::Strong ? 6 : 4);
+			if(!checks.empty()) {
+				const std::string mine = pick->best.empty() ? pick->label : first_action(pick->best.front(), d.player);
+				auto own = std::find_if(checks.begin(), checks.end(), [&](const OpenerCheck& c) { return c.label == mine; });
+				const OpenerCheck& top = checks.front();
+				if(own != checks.end() && top.label != mine && top.held > own->held + 0.01 && !top.line.steps.empty() &&
+				   top.line.steps.front().player == d.player && option_of(d, top.line.steps.front().label)) {
+					rule("hand-trap-opener", mine, top.label);
+					if(std::getenv("YGOE_BOT_DEBUG"))
+						std::fprintf(stderr, "   opener: %s holds up better against hand traps (%.3f, clean %.3f) than %s (%.3f, clean %.3f)\n",
+						             top.label.substr(0, 60).c_str(), top.held, top.clean, mine.substr(0, 60).c_str(), own->held, own->clean);
+					opener_line = top.line;
+					for(const auto& m : out.moves)
+						if(m.label == top.line.steps.front().label)
+							pick = &m;
+				}
+			}
+		}
+	}
 	bool explored = false;
 	// Self-play exploration: early in the game, sometimes another well-explored move.
-	if(explore_p_ > 0 && !response && (d.type == DecisionType::Idle || d.type == DecisionType::Battle) &&
+	if(explore_p_ > 0 && !response && !opener_line && (d.type == DecisionType::Idle || d.type == DecisionType::Battle) &&
 	   explored_[d.player & 1]++ < explore_moves_ && std::uniform_real_distribution<double>(0, 1)(rng_) < explore_p_) {
 		const int most = out.moves.front().visits;
 		std::vector<const MoveStats*> other;
@@ -1490,7 +1542,12 @@ int LiveDuel::choose(BotLevel level) {
 	}
 	plan_.clear();
 	plan_pos_ = 0;
-	if(!best.best.empty()) {
+	if(opener_line) {
+		// (already planned, opener kept: openers.cpp)
+		plan_ = opener_line->steps;
+		plan_player_ = d.player;
+		want = plan_.front().label;
+	} else if(!best.best.empty()) {
 		// Develop first, set last: the same end board with fewer chances for the opponent
 		// to hit set cards, and no Spell/Trap Zone blocked mid-combo.
 		Trajectory t = !repaired.empty() && repaired.front().first == &best ? repaired.front().second : repair(best);

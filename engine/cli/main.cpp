@@ -95,8 +95,10 @@ Args parse(int argc, char** argv) {
 int usage() {
 	std::fprintf(stderr,
 	             "usage:\n"
-	             "  ygoe-cli analyze <state.txt> [--iterations N] [--seconds S] [--threads T] [--samples D]\n"
+	             "  ygoe-cli analyze <state.txt> [--iterations N] [--seconds S] [--threads T] [--samples D] [--library lib.json] [--openers S]\n"
 	             "                   [--lines K] [--verify-iterations N] [--no-verify] [--json] [--out FILE]\n"
+	             "  ygoe-cli openers <state.txt> [--library lib.json] [--top 4] [--only a,b] [--repeat 4] [--plan-seconds 8] [--lines]\n"
+	             "                   (how steadily the line after each way to start the turn is found)\n"
 	             "  ygoe-cli profile <deck.ydk>\n"
 	             "  ygoe-cli side <mine.ydk> <theirs.ydk> [--simulate N] [--iterations N]\n"
 	             "  ygoe-cli proxy <deck.ydk> [count]\n"
@@ -258,7 +260,15 @@ int cmd_analyze(const CardDB& db, ScriptCache& scripts, const Args& a) {
 	}
 	AnalysisConfig cfg;
 	cfg.search = search_config(a);
+	if(a.has("library")) {  // the deck's combo pieces (as the app passes them)
+		std::ifstream lf(a.get("library", ""));
+		std::stringstream ls;
+		ls << lf.rdbuf();
+		auto v = json::Value::parse(ls.str());
+		cfg.search.guide = std::make_shared<PieceGuide>(parse_library(db, v.is_array() ? v : v["library"]), &db);
+	}
 	cfg.determinizations = std::stoi(a.get("samples", "12"));
+	cfg.opener_seconds = std::stod(a.get("openers", "0"));  // the ways to start the turn against their hand traps
 	cfg.lines = std::stoi(a.get("lines", "3"));
 	cfg.verify = !a.has("no-verify");
 	cfg.verify_iterations = std::stoi(a.get("verify-iterations", "400"));
@@ -273,6 +283,82 @@ int cmd_analyze(const CardDB& db, ScriptCache& scripts, const Args& a) {
 		std::fprintf(stderr, "wrote %s\n", a.get("out").c_str());
 	} else {
 		std::printf("%s\n", text.c_str());
+	}
+	return 0;
+}
+
+// openers <state.txt> [--library lib.json] [--top 4] [--only a,b] [--repeat 4] [--plan-seconds 8]
+//   [--restarts 2] [--iterations N] [--lines]
+// How reliably the line after each way to start the turn is found: each opener planned --repeat
+// times (independent seeds), its end-of-turn score each time, the spread, the best line.
+int cmd_openers(const CardDB& db, ScriptCache& scripts, const Args& a) {
+	if(a.pos.size() < 2)
+		return usage();
+	Scenario sc;
+	std::string err;
+	if(!load_scenario(db, a.pos[1], sc, &err)) {
+		std::fprintf(stderr, "%s\n", err.c_str());
+		return 1;
+	}
+	SearchConfig cfg = search_config(a);
+	if(cfg.horizon_turns <= 0)
+		cfg.horizon_turns = 1;
+	if(a.has("library")) {
+		std::ifstream lf(a.get("library", ""));
+		std::stringstream ls;
+		ls << lf.rdbuf();
+		auto v = json::Value::parse(ls.str());
+		cfg.guide = std::make_shared<PieceGuide>(parse_library(db, v.is_array() ? v : v["library"]), &db);
+	}
+	Evaluator eval(db, sc.decks[0], sc.decks[1]);
+	Searcher searcher(db, scripts, eval, declare_pool(sc));
+	RootState root{make_setup(sc, 0), {}};
+	auto starts = searcher.list_openers(root, sc.me, cfg);
+	const int top = std::stoi(a.get("top", "4")), repeat = std::stoi(a.get("repeat", "4")), restarts = std::stoi(a.get("restarts", "2"));
+	const double secs = std::stod(a.get("plan-seconds", "8"));
+	std::vector<std::string> only;
+	if(a.has("only")) {
+		std::stringstream os(a.get("only", ""));
+		for(std::string x; std::getline(os, x, ',');)
+			only.push_back(x);
+	}
+	int shown = 0;
+	for(const auto& st : starts) {
+		if(!only.empty() && std::none_of(only.begin(), only.end(), [&](const std::string& x) { return st.label.find(x) != std::string::npos; }))
+			continue;
+		if(only.empty() && shown >= top)
+			break;
+		++shown;
+		std::vector<double> v;
+		Trajectory best;
+		for(int r = 0; r < repeat; ++r) {
+			Trajectory t = st.prefix;
+			SearchConfig c = cfg;
+			c.seed = static_cast<uint64_t>(r) * 7919u + 1;
+			if(!searcher.plan_opener(root, t, st.prefix.steps.size(), sc.me, c, secs, restarts)) {
+				v.push_back(-1);
+				continue;
+			}
+			v.push_back(t.reward);
+			if(best.steps.empty() || t.reward > best.reward)
+				best = t;
+		}
+		double sum = 0, lo = 2, hi = -2;
+		int n = 0;
+		for(double x : v)
+			if(x >= 0)
+				sum += x, ++n, lo = std::min(lo, x), hi = std::max(hi, x);
+		std::printf("%-70s", st.label.substr(0, 70).c_str());
+		for(double x : v)
+			std::printf(" %.3f", x);
+		if(n)
+			std::printf("   mean %.3f, spread %.3f\n", sum / n, hi - lo);
+		else
+			std::printf("   nothing found\n");
+		if(a.has("lines") && !best.steps.empty())
+			for(const auto& l : describe(best, sc.me, true))
+				std::printf("      | %s\n", l.substr(0, 150).c_str());
+		std::fflush(stdout);
 	}
 	return 0;
 }
@@ -675,6 +761,8 @@ int main(int argc, char** argv) {
 	}
 	if(cmd == "analyze")
 		return cmd_analyze(db, scripts, a);
+	if(cmd == "openers")
+		return cmd_openers(db, scripts, a);
 	if(cmd == "profile")
 		return cmd_profile(db, a);
 	if(cmd == "side")

@@ -775,7 +775,7 @@ SearchOutput Searcher::run(const std::vector<RootState>& roots, uint8_t me, cons
 	}
 
 	auto worker = [&](unsigned tid) {
-		std::mt19937_64 rng(0xC0FFEEull * (tid + 1) + roots.size());
+		std::mt19937_64 rng(0xC0FFEEull * (tid + 1) + roots.size() + cfg.seed * 0x9E3779B97F4A7C15ull);
 		Duel duel(db_, scripts_);
 		duel.set_declare_pool(pool_);
 		int steps_this_turn = 0;
@@ -1339,7 +1339,7 @@ double Searcher::win_rate(const std::vector<RootState>& roots, const Trajectory&
 }
 
 bool Searcher::improve_line(const RootState& root, Trajectory& t, uint8_t me, const SearchConfig& cfg, double seconds,
-                            const std::vector<std::vector<std::string>>* arrangements, double arrange_seconds) {
+                            const std::vector<std::vector<std::string>>* arrangements, double arrange_seconds, size_t keep_steps) {
 	if(t.steps.empty() || seconds <= 0)
 		return false;
 	auto t0 = std::chrono::steady_clock::now();
@@ -1513,8 +1513,13 @@ bool Searcher::improve_line(const RootState& root, Trajectory& t, uint8_t me, co
 		t0 = std::chrono::steady_clock::now();
 	}
 	const double start_reward = cur.reward;
-	int tried = 0, better = 0;
-	for(size_t k = 0; k < cur.steps.size() && elapsed() < seconds && !(cfg.cancel && cfg.cancel->load()); ++k) {
+	int tried = 0, better = 0, sweeps = 0;
+	// Passes over the line, again while one improves it and there is time: a change late in the line
+	// opens new choices earlier ones can use (each pass of 8 Dec found 7-9 better answers).
+	for(int sweep_better = 1; sweep_better > 0 && elapsed() < seconds && !(cfg.cancel && cfg.cancel->load());) {
+	sweep_better = 0;
+	++sweeps;
+	for(size_t k = keep_steps; k < cur.steps.size() && elapsed() < seconds && !(cfg.cancel && cfg.cancel->load()); ++k) {
 		const Step s = cur.steps[k];
 		if(s.player != me || s.minor)
 			continue;
@@ -1587,10 +1592,12 @@ bool Searcher::improve_line(const RootState& root, Trajectory& t, uint8_t me, co
 				             cur.reward, results[best].reward);
 			cur = std::move(results[best]);
 			++better;
+			++sweep_better;
 		}
 	}
+	}
 	if(dbg)
-		std::fprintf(stderr, "plan: %d answers tried in %.1fs, %d better; %.3f -> %.3f\n", tried, elapsed(), better, start_reward, cur.reward);
+		std::fprintf(stderr, "plan: %d answers tried in %.1fs (%d passes), %d better; %.3f -> %.3f\n", tried, elapsed(), sweeps, better, start_reward, cur.reward);
 	const bool changed = better > 0 || cur.responses != t.responses;
 	t = std::move(cur);
 	return changed;

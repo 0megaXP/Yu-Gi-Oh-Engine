@@ -44,6 +44,7 @@ add_library(ygoe STATIC
   engine/src/guess.cpp
   engine/src/column.cpp
   engine/src/search.cpp
+  engine/src/openers.cpp
   engine/src/side.cpp
   engine/src/analyze.cpp
   engine/src/json.cpp

@@ -286,6 +286,10 @@ private:
 	std::shared_ptr<const CardPriorities> priorities_[2];
 	std::vector<SearchConfig::Imitation> imitate_[2];
 	uint32_t last_action_[2] = {0, 0};  // the last card each player activated or summoned
+	// The turn each player last made a real play in (Summon, Set, activation), and the turn its
+	// openers were last judged against the opponent's hand traps (openers.cpp): once a turn, before
+	// its first play.
+	uint32_t acted_turn_[2] = {0, 0}, opener_turn_[2] = {0, 0};
 	// Cards in each player's hand that the other player knows (script id -> copies), and the
 	// hand as it was at the last update.
 	std::map<uint32_t, int> known_[2];
