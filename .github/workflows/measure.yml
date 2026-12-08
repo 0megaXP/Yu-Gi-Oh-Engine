@@ -1,0 +1,31 @@
+name: Measure
+
+# A command of the engine's CLI on GitHub's runner, started by hand: how a change behaves on a machine
+# like the Build's (4 cores), e.g. how steady `analyze --openers` is. Builds the engine, then runs
+# `command` in the repository's folder (build/ygoe-cli built; gh can read the ml-data release).
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: Shell command to run after the build
+        required: true
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+      - name: Fetch rules core, scripts and card data
+        run: tools/bootstrap.sh
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release >/dev/null
+          cmake --build build -j
+      - name: Run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CMD: ${{ inputs.command }}
+        run: |
+          echo "$(nproc) cores"
+          bash -c "$CMD"

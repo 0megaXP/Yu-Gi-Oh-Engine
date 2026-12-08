@@ -51,6 +51,12 @@ size_t after_first_action(const Trajectory& t, uint8_t me) {
 	return 0;
 }
 
+// `me`'s first real play in `t` (first_action's step), or null
+const Step* first_action_step(const Trajectory& t, uint8_t me) {
+	const size_t k = after_first_action(t, me);
+	return k ? &t.steps[k - 1] : nullptr;
+}
+
 constexpr size_t kPoints = 4;    // where each hand trap is tried, at most
 constexpr size_t kBranches = 2;  // their first choice after activating it (a target), at most
 constexpr int kReplies = 4;      // `me`'s tries at playing on after the hit
@@ -76,6 +82,12 @@ std::vector<OpenerStart> Searcher::list_openers(const RootState& root, uint8_t m
 			for(const auto& o : dec.options) {
 				if(pass_kind(o.kind) || o.kind == OptKind::ToBattle || o.kind == OptKind::ToMain2 || o.kind == OptKind::ToEnd ||
 				   o.kind == OptKind::Reposition || hand_trap_summon_factor(eval_, d, dec, o) < 0.5)
+					continue;
+				// A hand trap of its own, used on its own turn with nothing of the opponent's to answer
+				// (Mulcharmy Fuwalos in its own Draw Phase), throws the card away: not a way to start.
+				// (the deck's own engine cards with a quick effect from the hand, Elfnote Regina, are its combo)
+				if(o.kind == OptKind::Activate && o.code && eval_.role(me, o.code).hand_trap && !eval_.role(me, o.code).engine &&
+				   d.chain_last_player() != 1 - me)
 					continue;
 				if(std::any_of(out.begin(), out.end(), [&](const OpenerStart& s) { return s.label == o.label; }))
 					continue;
@@ -203,6 +215,12 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 	auto stopped = [&] { return elapsed() > seconds || (cfg.cancel && cfg.cancel->load()); };
 	static const bool dbg = std::getenv("YGOE_PLAN_DEBUG") != nullptr;
 	const uint8_t opp = static_cast<uint8_t>(1 - me);
+	// a line whose first play is one of its own hand traps, answering nothing of theirs (see list_openers)
+	auto wasted_trap = [&](const Trajectory& t) {
+		const Step* s = first_action_step(t, me);
+		return s && s->code && step_is(*s, OptKind::Activate, "Activate ") && eval_.role(me, s->code).hand_trap &&
+		       !eval_.role(me, s->code).engine && !s->answer;
+	};
 	unsigned threads = cfg.threads > 0 ? static_cast<unsigned>(cfg.threads) : std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
 	if(const char* e = std::getenv("YGOE_THREADS"))
 		threads = static_cast<unsigned>(std::max(1, std::atoi(e)));
@@ -268,7 +286,7 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 		if(t.steps.empty() || t.steps.size() != t.responses.size())
 			continue;
 		const std::string l = first_action(t, me);
-		if(l == "Pass")
+		if(l == "Pass" || wasted_trap(t))
 			continue;
 		auto it = std::find_if(seeded.begin(), seeded.end(), [&](const Cand& c) { return c.label == l; });
 		if(it == seeded.end())
@@ -321,7 +339,7 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 			if(c.line.steps.size() <= c.keep)
 				continue;
 			c.label = first_action(c.line, me);
-			if(c.label == "Pass")
+			if(c.label == "Pass" || wasted_trap(c.line))
 				continue;
 			c.keep = after_first_action(c.line, me);
 			auto it = std::find_if(merged.begin(), merged.end(), [&](const Cand& m) { return m.label == c.label; });
