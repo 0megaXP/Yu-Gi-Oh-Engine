@@ -129,6 +129,20 @@ build/ygoe-cli analyze examples/elfnote_lucina_regina.txt --iterations 600 --sec
 grep -q "against their hand traps:" "$OUT/openers_an.txt"
 grep -q "Ash Blossom & Joyous Spring (" "$OUT/openers_an.txt"
 
+echo "== the opening book (book.h): the hands' keys, an entry built, the bot looking its hand up"
+build/ygoe-cli book-keys examples/decks/elfnote_koller_wien_2026-11.ydk --top 3 --samples 4000 > "$OUT/book-keys.txt" 2>/dev/null
+cat "$OUT/book-keys.txt"
+grep -q "keys from 4000 sampled hands" "$OUT/book-keys.txt"
+grep -qE "^ +1  exact .*Elfnote" "$OUT/book-keys.txt"
+build/ygoe-cli book examples/decks/elfnote_koller_wien_2026-11.ydk --only "Elfnote Lucina" --per-key 8 --iterations 600 \
+  --out "$OUT/book.json" 2>/dev/null | tail -2
+python3 -c "import json,sys; b=json.load(open(sys.argv[1])); e=b['entries']; assert len(e)==1 and e[0]['lines'] and e[0]['lines'][0]['steps'], e" "$OUT/book.json"
+# seed 6: a hand with Lucina and two other engine cards: the entry for part of it is found
+YGOE_BOT_DEBUG=1 timeout 300 build/ygoe-cli duel examples/decks/elfnote_koller_wien_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
+  --bot0 normal --bot1 normal --turns 1 --seed 6 --book0 "$OUT/book.json" > /dev/null 2> "$OUT/book-duel.err"
+grep -m3 "opening book" "$OUT/book-duel.err"
+grep -q "opening book: 3 engine cards in hand, an entry for 1 of them" "$OUT/book-duel.err"
+
 echo "== a stopped card script doesn't keep running the checks it calls (Tri-Brigade Revolt, a stuck self-play game of 7 Dec)"
 # the opponent answering Tri-Brigade Arms Mouser: Revolt's activation check tries every set of Beasts
 # in the GY against every Tri-Brigade Link. Before patch 0007 each check it called ran on after the
@@ -141,7 +155,9 @@ grep -q "> P0 chain:" "$OUT/revolt.txt"
 # long, depend on them, and every Learn run changes them: it failed in CI after one did, 8 Dec)
 rm -rf "$OUT/fixdata" && cp -r data "$OUT/fixdata"
 rm -f "$OUT/fixdata/policy.json" "$OUT/fixdata/value_net.json" "$OUT"/fixdata/eval_params*.json "$OUT"/fixdata/nonengine_*.json
-YGOE_SCRIPT_MS=10 YGOE_LOG=1 timeout 60 build/ygoe-cli simreplay examples/sim_stuck_revolt.json --at 79 --bot normal \
+# One search thread: with several, their timing changes which positions are tried (it failed in CI
+# once on a 4-core runner, 8 Dec); on one, the same positions every time (3-4 stops in 5 runs of 5).
+YGOE_THREADS=1 YGOE_SCRIPT_MS=10 YGOE_LOG=1 timeout 120 build/ygoe-cli simreplay examples/sim_stuck_revolt.json --at 79 --bot normal \
   --iterations 300 --data "$OUT/fixdata" > "$OUT/revolt10.txt" 2> "$OUT/revolt10.err"
 grep -q "> P0 chain:" "$OUT/revolt10.txt"
 grep -q "a card script ran too long and was stopped" "$OUT/revolt10.err"

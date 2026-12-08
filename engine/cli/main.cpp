@@ -120,7 +120,7 @@ int usage() {
 	             "  ygoe-cli reachscan <a.ydk> [b.ydk ...] [--shard I/N] [--out reach.tsv]\n"
 	             "  ygoe-cli triggers <deck.ydk | passcode ...>   (each card's triggers, classified)\n"
 	             "  ygoe-cli duel <deck0.ydk> <deck1.ydk> [--bot0 easy|normal|strong] [--bot1 ...] [--turns N] [--seed S] [--save replay.json]\n"
-	             "                [--lib0 lib.json --lib1 lib.json] [--policy policy.json] [--name0 N --name1 N]   (--save: the app's duel replay)\n"
+	             "                [--lib0 lib.json --lib1 lib.json] [--book0 book.json --book1 book.json] [--policy policy.json] [--name0 N --name1 N]   (--save: the app's duel replay)\n"
 	             "  ygoe-cli learn <deck.ydk> [opponent.ydk ...] --dir DIR [--minutes 10] [--iterations 200] [--turns 12]\n"
 	             "  ygoe-cli train-net <positions.jsonl> [...] --out value_net.json [--init net.json] [--epochs 60]\n"
 	             "  ygoe-cli simreplay <replay.json> [--at N]   (a duel saved from the app's simulator)\n"
@@ -1362,6 +1362,18 @@ int main(int argc, char** argv) {
 			ls << lf.rdbuf();
 			auto v = json::Value::parse(ls.str());
 			live.set_guide(p, std::make_shared<PieceGuide>(parse_library(db, v.is_array() ? v : v["library"]), &db));
+		}
+		// --book0 / --book1 book.json: the opening book (book.h)
+		for(int p = 0; p < 2; ++p) {
+			const std::string path = a.get("book" + std::to_string(p), "");
+			if(path.empty())
+				continue;
+			std::ifstream bf(path);
+			std::stringstream bs;
+			bs << bf.rdbuf();
+			auto b = std::make_shared<OpeningBook>();
+			if(b->parse(db, bs.str()))
+				live.set_book(p, b);
 		}
 		// --policy policy.json: the move policy (the nightly one: data/policy.json), like the app's bots
 		if(a.has("policy")) {

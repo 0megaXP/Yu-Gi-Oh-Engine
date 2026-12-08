@@ -352,10 +352,28 @@ bool LiveDuel::respond_option(const Option& answer) {
 	// candidate for the next search, this turn).
 	if(plan_pos_ < plan_.size() && plan_[plan_pos_].label == opt.label) {
 		++plan_pos_;
+		if(who == plan_player_)
+			book_reply_armed_ = false;
 	} else if(plan_pos_ < plan_.size() && (minor || type == DecisionType::Place) && plan_[plan_pos_].type == type &&
 	          plan_[plan_pos_].player == who) {
 		++plan_pos_;  // a zone / position / order taken by default: another free zone than the plan's, same plan
 	} else if(plan_pos_ < plan_.size() && (minor || (who != plan_player_ && opt.kind == OptKind::Pass))) {
+	} else if(book_reply_armed_ && plan_pos_ == 0 && who != plan_player_ && plan_player_ >= 0) {
+		// (their own choices after their hand trap, before the switch line's first play)
+	} else if(book_player_ >= 0 && who == 1 - book_player_ && plan_player_ == book_player_ && opt.kind == OptKind::Activate && opt.code &&
+	          duel_->turn() == book_turn_ && [&] {
+		          for(const auto& h : book_line_.hits)
+			          if(h.code == db_.script_id(opt.code) && !h.reply.empty()) {
+				          // The opponent's hand trap on the book's line: the line the book found after it.
+				          if(std::getenv("YGOE_PLAN_DEBUG"))
+					          std::fprintf(stderr, "plan: %s on the book's line: its switch line\n", db_.name(opt.code).c_str());
+				          plan_ = h.reply;
+				          plan_pos_ = 0;
+				          book_reply_armed_ = true;
+				          return true;
+			          }
+		          return false;
+	          }()) {
 	} else {
 		if(plan_pos_ < plan_.size() && std::getenv("YGOE_PLAN_DEBUG"))
 			std::fprintf(stderr, "plan left at step %zu: P%d '%s', the plan had P%d '%s'\n", plan_pos_, who, opt.label.substr(0, 60).c_str(),
@@ -1018,6 +1036,74 @@ int LiveDuel::choose(BotLevel level) {
 	cfg.priorities = priorities_[d.player];
 	// The bot does not see the other player's hidden cards: its search samples them.
 	std::vector<RootState> roots = hidden_roots(d.player, 8);
+	// The opening book: its own first turn, going first, before its first play. The hand's entry (its
+	// own, else the one for most of its engine cards), each first play's line replayed here; the first
+	// that still works (and ends near the book's score) is the plan, the rest of the turn planned on
+	// from it when the entry was for part of the hand.
+	if(books_[d.player] && level != BotLevel::Easy && duel_->turn() == 1 && d.player == duel_->turn_player() &&
+	   acted_turn_[d.player] != duel_->turn() && book_turn_ != duel_->turn() && !cancel_ && !std::getenv("YGOE_NO_BOOK")) {
+		book_turn_ = duel_->turn();
+		std::vector<uint32_t> cards;
+		for(const auto& c : duel_->board().hand[d.player])
+			cards.push_back(c.code);
+		bool is_exact = false;
+		const auto hand_key = engine_key(db_, *eval_, d.player, cards);
+		const BookEntry* e = books_[d.player]->find(hand_key, &is_exact);
+		static const bool bdbg = std::getenv("YGOE_BOT_DEBUG") || std::getenv("YGOE_PLAN_DEBUG");
+		if(bdbg) {
+			std::string k;
+			for(uint32_t c : hand_key)
+				k += db_.name(c) + "; ";
+			std::fprintf(stderr, "   opening book: hand %zu cards, engine: %s\n", cards.size(), k.c_str());
+		}
+		if(bdbg)
+			std::fprintf(stderr, "   opening book: %zu engine cards in hand, %s\n", hand_key.size(),
+			             !e ? "no entry" : is_exact ? "its own entry" : ("an entry for " + std::to_string(e->key.size()) + " of them").c_str());
+		for(size_t li = 0; e && li < e->lines.size(); ++li) {
+			const BookLine& bl = e->lines[li];
+			Trajectory t;
+			t.steps = bl.steps;
+			t.root = 0;
+			// (an entry for part of the hand: its score is checked after the planner adds the rest)
+			if(!searcher_->replay_labels(roots[0], t, d.player, 1, is_exact ? bl.clean - 0.15 : -1e9, true) || t.steps.empty()) {
+				if(bdbg)
+					std::fprintf(stderr, "   opening book: line %zu (%s) doesn't work here\n", li + 1, bl.first.substr(0, 50).c_str());
+				continue;
+			}
+			if(!is_exact) {
+				const double secs = (level == BotLevel::Strong ? 9.0 : 3.0) *
+				                    (iterations_ > 0 ? std::min(1.0, iterations_ / (level == BotLevel::Strong ? 2500.0 : 800.0)) : 1.0);
+				size_t keep = 0;  // (the book's first play kept)
+				for(size_t k = 0; k < t.steps.size(); ++k)
+					if(t.steps[k].player == d.player && !t.steps[k].minor && !step_pass(t.steps[k])) {
+						keep = k + 1;
+						break;
+					}
+				searcher_->improve_line(roots[0], t, d.player, cfg, secs, nullptr, 0, keep);
+				if(t.reward + 0.15 < bl.clean) {
+					if(bdbg)
+						std::fprintf(stderr, "   opening book: line %zu ends at %.3f here, the book's %.3f\n", li + 1, t.reward, bl.clean);
+					continue;
+				}
+			}
+			if(t.steps.front().player != d.player || !option_of(d, t.steps.front().label))
+				continue;
+			rule(is_exact ? "opening-book" : "opening-book-part", "(search)", bl.first);
+			if(std::getenv("YGOE_BOT_DEBUG"))
+				std::fprintf(stderr, "   opening book (%s entry, line %zu): %s, book %.3f / here %.3f\n", is_exact ? "its own" : "part of the hand's",
+				             li + 1, bl.first.substr(0, 60).c_str(), bl.clean, t.reward);
+			book_line_ = bl;
+			book_player_ = d.player;
+			plan_ = t.steps;
+			plan_pos_ = 0;
+			plan_player_ = d.player;
+			int index = 0;
+			for(size_t i = 0; i < d.options.size(); ++i)
+				if(d.options[i].label == plan_.front().label)
+					index = static_cast<int>(i);
+			return index;
+		}
+	}
 	auto out = searcher_->run(roots, d.player, cfg);
 	if(out.moves.empty())
 		return 0;

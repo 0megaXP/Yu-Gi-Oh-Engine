@@ -338,9 +338,19 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 	if(checks.empty()) {
 		// one way to start (or no hand trap anywhere): its line, planned
 		auto starts = searcher.list_openers(roots[0], 0, cfg);
+		// (not a line that starts by throwing away a hand trap of its own: see list_openers)
+		auto wasted = [&](const Trajectory& t) {
+			for(const auto& st : t.steps) {
+				if(st.player != 0 || st.minor || step_pass(st))
+					continue;
+				return st.code && (st.kind == OptKind::Activate || st.kind == OptKind::MSet) && eval.role(0, st.code).hand_trap &&
+				       !eval.role(0, st.code).engine && !st.answer;
+			}
+			return false;
+		};
 		Trajectory best;
 		for(const auto& t : seeds)
-			if(first_action(t, 0) != "Pass" && (best.steps.empty() || t.reward > best.reward))
+			if(first_action(t, 0) != "Pass" && !wasted(t) && (best.steps.empty() || t.reward > best.reward))
 				best = t;
 		if(!starts.empty() || !best.steps.empty()) {
 			Trajectory line = best.steps.empty() ? starts.front().prefix : best;

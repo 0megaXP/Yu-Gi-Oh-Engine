@@ -33,6 +33,7 @@ struct Bot {
 	// Evaluator settings (eval_params.h); unless set, the card database's.
 	std::shared_ptr<const EvalParams> params = nullptr;
 	bool params_set = false;
+	std::shared_ptr<const class OpeningBook> book = nullptr;  // the deck's opening book (book.h), if any
 };
 
 struct PlayConfig {

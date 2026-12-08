@@ -70,6 +70,7 @@
 #include "nonengine.h"
 #include "ocgapi_constants.h"
 #include "pieces.h"
+#include "book.h"
 #include "policy.h"
 #include "profile.h"
 #include "reference.h"
@@ -163,7 +164,13 @@ std::vector<LibraryPiece> playable_by(const CardDB& db, const Deck& deck, const 
 struct Decks {
 	std::vector<Deck> decks;
 	std::vector<std::shared_ptr<const PieceGuide>> guides;
+	std::vector<std::shared_ptr<const OpeningBook>> books;  // --books DIR: <deck>.json (book.h)
 };
+
+Bot with_book(Bot b, std::shared_ptr<const OpeningBook> book) {
+	b.book = std::move(book);
+	return b;
+}
 
 bool load_decks(const std::vector<std::string>& paths, const CardDB& db, const Opts& opt, Decks& out) {
 	std::string err;
@@ -186,6 +193,14 @@ bool load_decks(const std::vector<std::string>& paths, const CardDB& db, const O
 		auto more = playable_by(db, d, phone);
 		lib.insert(lib.end(), more.begin(), more.end());
 		out.guides.push_back(lib.empty() ? nullptr : std::make_shared<PieceGuide>(std::move(lib), &db));
+		std::shared_ptr<OpeningBook> book;
+		if(opt.count("books")) {
+			const std::string text = read_file(opt.at("books") + "/" + base_name(p) + ".json");
+			auto b = std::make_shared<OpeningBook>();
+			if(!text.empty() && b->parse(db, text) && b->size())
+				book = b;
+		}
+		out.books.push_back(book);
 		out.decks.push_back(std::move(d));
 	}
 	return true;
@@ -586,7 +601,7 @@ int run_selfplay(const std::vector<std::string>& decks_paths, const CardDB& db, 
 			PlayConfig spc = pc;
 			spc.turn_offset = 1;
 			spc.start = &sc;
-			one(sc.decks[0], sc.decks[1], Bot{net, policy, dk.guides[second], timing}, Bot{net, policy, dk.guides[bs.first], timing},
+			one(sc.decks[0], sc.decks[1], with_book(Bot{net, policy, dk.guides[second], timing}, dk.books[second]), with_book(Bot{net, policy, dk.guides[bs.first], timing}, dk.books[bs.first]),
 			    sc.seed, spc, match_id, "board");
 			continue;
 		}
@@ -595,7 +610,7 @@ int run_selfplay(const std::vector<std::string>& decks_paths, const CardDB& db, 
 		if(!bo3) {
 			const bool swap = gi % 2 == 1;
 			const size_t p0 = swap ? bdx : a, p1 = swap ? a : bdx;
-			one(decks[p0], decks[p1], Bot{net, policy, dk.guides[p0], timing}, Bot{net, policy, dk.guides[p1], timing},
+			one(decks[p0], decks[p1], with_book(Bot{net, policy, dk.guides[p0], timing}, dk.books[p0]), with_book(Bot{net, policy, dk.guides[p1], timing}, dk.books[p1]),
 			    seed * 7919 + static_cast<uint64_t>(gi), pc, match_id, nullptr);
 			continue;
 		}
@@ -606,7 +621,7 @@ int run_selfplay(const std::vector<std::string>& decks_paths, const CardDB& db, 
 			const size_t f = idx[first], s = idx[1 - first];
 			const Deck& df = game == 1 ? decks[f] : siding.sided(f, s, true, decks);
 			const Deck& ds = game == 1 ? decks[s] : siding.sided(s, f, false, decks);
-			Game g = one(df, ds, Bot{net, policy, dk.guides[f], timing}, Bot{net, policy, dk.guides[s], timing},
+			Game g = one(df, ds, with_book(Bot{net, policy, dk.guides[f], timing}, dk.books[f]), with_book(Bot{net, policy, dk.guides[s], timing}, dk.books[s]),
 			             seed * 7919 + static_cast<uint64_t>(gi) * 3 + static_cast<uint64_t>(game), pc,
 			             match_id + "-g" + std::to_string(game), nullptr);
 			int loser;
