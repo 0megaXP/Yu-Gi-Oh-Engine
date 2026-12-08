@@ -142,7 +142,7 @@ python3 -c "import json,sys; b=json.load(open(sys.argv[1])); e=b['entries']; ass
 YGOE_BOOK_UNSETTLED=1 YGOE_BOT_DEBUG=1 timeout 300 build/ygoe-cli duel examples/decks/elfnote_koller_wien_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
   --bot0 normal --bot1 normal --turns 1 --seed 6 --book0 "$OUT/book.json" > /dev/null 2> "$OUT/book-duel.err"
 grep -m3 "opening book" "$OUT/book-duel.err"
-grep -q "opening book: 3 engine cards in hand, an entry for 1 of them" "$OUT/book-duel.err"
+grep -q "opening book, P0: 3 engine cards in hand, an entry for 1 of them" "$OUT/book-duel.err"
 
 echo "== a stopped card script doesn't keep running the checks it calls (Tri-Brigade Revolt, a stuck self-play game of 7 Dec)"
 # the opponent answering Tri-Brigade Arms Mouser: Revolt's activation check tries every set of Beasts

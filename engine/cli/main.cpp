@@ -397,6 +397,18 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 			std::fprintf(stderr, "can't read %s: %s\n", a.get("book", "").c_str(), err.c_str());
 		book.deck = deck.name;
 	}
+	// Entries built with filler that is no longer used (before 9 Dec: any non-engine card, so a body
+	// like Comic Cat could make the line) are built again.
+	{
+		const std::set<uint32_t> fill(hk.filler.begin(), hk.filler.end());
+		const size_t before = book.entries.size();
+		book.entries.erase(std::remove_if(book.entries.begin(), book.entries.end(), [&](const BookEntry& e) {
+			                   return std::any_of(e.filler.begin(), e.filler.end(), [&](uint32_t c) { return !fill.count(c); });
+		                   }),
+		                   book.entries.end());
+		if(book.entries.size() < before)
+			std::printf("%zu entries built with other filler dropped (built again)\n", before - book.entries.size());
+	}
 	auto names = [&](const std::vector<uint32_t>& k) {
 		std::string o;
 		for(uint32_t c : k)

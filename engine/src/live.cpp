@@ -367,7 +367,7 @@ bool LiveDuel::respond_option(const Option& answer) {
 				          // The opponent's hand trap on the book's line: the line the book found after it.
 				          if(std::getenv("YGOE_PLAN_DEBUG"))
 					          std::fprintf(stderr, "plan: %s on the book's line: its switch line\n", db_.name(opt.code).c_str());
-				          plan_ = h.reply;
+				          plan_ = book_steps_for(h.reply, static_cast<uint8_t>(book_player_));
 				          plan_pos_ = 0;
 				          book_reply_armed_ = true;
 				          return true;
@@ -1059,20 +1059,22 @@ int LiveDuel::choose(BotLevel level) {
 			std::fprintf(stderr, "   opening book: hand %zu cards, engine: %s\n", cards.size(), k.c_str());
 		}
 		if(bdbg)
-			std::fprintf(stderr, "   opening book: %zu engine cards in hand, %s\n", hand_key.size(),
+			std::fprintf(stderr, "   opening book, P%d: %zu engine cards in hand, %s\n", d.player, hand_key.size(),
 			             !e ? "no entry" : is_exact ? "its own entry" : ("an entry for " + std::to_string(e->key.size()) + " of them").c_str());
 		for(size_t li = 0; e && li < e->lines.size(); ++li) {
 			const BookLine& bl = e->lines[li];
 			Trajectory t;
-			t.steps = bl.steps;
+			t.steps = book_steps_for(bl.steps, d.player);  // (built as player 0)
 			t.root = 0;
-			// (an entry for part of the hand: its score is checked after the planner adds the rest)
-			if(!searcher_->replay_labels(roots[0], t, d.player, 1, is_exact ? bl.clean - 0.15 : -1e9, true) || t.steps.empty()) {
+			// (its score is checked after the planner adds the rest of the hand)
+			if(!searcher_->replay_labels(roots[0], t, d.player, 1, -1e9, true) || t.steps.empty()) {
 				if(bdbg)
 					std::fprintf(stderr, "   opening book: line %zu (%s) doesn't work here\n", li + 1, bl.first.substr(0, 50).c_str());
 				continue;
 			}
-			if(!is_exact) {
+			// The planner adds the hand's other cards: those of a part-of-the-hand entry, and the non-engine
+			// cards the key leaves out (a Comic Cat, a Gallant Bandit), the book's first play kept.
+			{
 				const double secs = (level == BotLevel::Strong ? 9.0 : 3.0) *
 				                    (iterations_ > 0 ? std::min(1.0, iterations_ / (level == BotLevel::Strong ? 2500.0 : 800.0)) : 1.0);
 				size_t keep = 0;  // (the book's first play kept)
@@ -1082,7 +1084,9 @@ int LiveDuel::choose(BotLevel level) {
 						break;
 					}
 				searcher_->improve_line(roots[0], t, d.player, cfg, secs, nullptr, 0, keep);
-				if(t.reward + 0.15 < bl.clean) {
+				// (0.25: the book's score is an average over 12 samples of their hand; here it's one, with
+				// this hand's other cards)
+				if(t.reward + 0.25 < bl.clean) {
 					if(bdbg)
 						std::fprintf(stderr, "   opening book: line %zu ends at %.3f here, the book's %.3f\n", li + 1, t.reward, bl.clean);
 					continue;

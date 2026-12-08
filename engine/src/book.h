@@ -48,6 +48,8 @@ struct BookLine {
 	int builds = 0, wins = 0;
 	double held_sum = 0, clean_sum = 0;
 	double mean_held() const { return builds ? held_sum / builds : held; }
+	// A real play in it (not only passing to the End Phase: a hand that can't start).
+	bool plays() const;
 	double mean_clean() const { return builds ? clean_sum / builds : clean; }
 };
 
@@ -74,7 +76,8 @@ public:
 	void add_build(BookEntry built);
 	const BookEntry* exact(const std::vector<uint32_t>& key) const;
 	// The entry for a hand with these engine cards: its own, else the one with the most engine cards
-	// whose key is inside it (null: none). `is_exact` says which. Settled entries only, unless asked.
+	// whose key is inside it (null: none; an entry whose best play is to end the turn, a card that can't
+	// start alone, isn't taken for part of a hand). `is_exact` says which. Settled entries only, unless asked.
 	const BookEntry* find(const std::vector<uint32_t>& hand_key, bool* is_exact = nullptr, bool settled_only = true) const;
 	size_t size() const { return entries.size(); }
 	size_t settled() const;
@@ -86,6 +89,9 @@ public:
 bool book_settled(const BookEntry& e);
 
 
+
+// `steps` (built for player 0, as the book is) for `player`.
+std::vector<Step> book_steps_for(const std::vector<Step>& steps, uint8_t player);
 
 // The deck's engine cards among `cards` (script ids, sorted, copies kept): the key of a hand.
 std::vector<uint32_t> engine_key(const CardDB& db, const Evaluator& ev, uint8_t player, const std::vector<uint32_t>& cards);
@@ -101,7 +107,9 @@ struct HandKey {
 struct HandKeys {
 	int samples = 0;
 	std::vector<HandKey> keys;
-	// The non-engine cards most played (script ids, by copies): what a hand built for a key is filled with.
+	// The deck's hand traps (script ids, different cards first, by copies): what a hand built for a key
+	// is filled with. Hand traps only: a body the line could start from (Comic Cat in Toon, Gallant
+	// Bandit in Elfnote) would make the entry its line, not the key's (9 Dec).
 	std::vector<uint32_t> filler;
 	// Share of the sampled hands with an exact entry, and with an exact or subset entry, in `book`.
 	std::pair<double, double> coverage(const OpeningBook& book) const;

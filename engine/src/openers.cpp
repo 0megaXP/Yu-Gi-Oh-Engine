@@ -219,8 +219,9 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 	auto wasted_trap = [&](const Trajectory& t) {
 		const Step* s = first_action_step(t, me);
 		// (a hand trap Set face-down is thrown away too)
-		return s && s->code && (step_is(*s, OptKind::Activate, "Activate ") || step_is(*s, OptKind::MSet, "Set ")) &&
-		       eval_.role(me, s->code).hand_trap && !eval_.role(me, s->code).engine && !s->answer;
+		// (nor a first play answering the opponent: the lines judged here have them pass)
+		return s && (s->answer || (s->code && (step_is(*s, OptKind::Activate, "Activate ") || step_is(*s, OptKind::MSet, "Set ")) &&
+		                           eval_.role(me, s->code).hand_trap && !eval_.role(me, s->code).engine));
 	};
 	unsigned threads = cfg.threads > 0 ? static_cast<unsigned>(cfg.threads) : std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
 	if(const char* e = std::getenv("YGOE_THREADS"))

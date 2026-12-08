@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <locale>
 #include <map>
 #include <set>
@@ -165,6 +166,23 @@ void OpeningBook::put(BookEntry e) {
 	entries.push_back(std::move(e));
 }
 
+bool BookLine::plays() const {
+	for(const auto& st : steps)
+		if(st.player == 0 && !st.minor && !step_pass(st) &&
+		   (st.kind == OptKind::Summon || st.kind == OptKind::SpSummon || st.kind == OptKind::MSet || st.kind == OptKind::SSet ||
+		    st.kind == OptKind::Activate))
+			return true;
+	return false;
+}
+
+std::vector<Step> book_steps_for(const std::vector<Step>& steps, uint8_t player) {
+	std::vector<Step> out = steps;
+	if(player != 0)
+		for(auto& st : out)
+			st.player = static_cast<uint8_t>(1 - st.player);
+	return out;
+}
+
 bool book_settled(const BookEntry& e) {
 	if(e.lines.empty() || e.builds < 2)
 		return false;
@@ -251,7 +269,8 @@ const BookEntry* OpeningBook::find(const std::vector<uint32_t>& hand_key, bool* 
 	}
 	const BookEntry* best = nullptr;
 	for(const auto& e : entries) {
-		if(e.key.empty() || e.lines.empty() || !subset_of(e.key, hand_key) || (settled_only && !book_settled(e)))
+		if(e.key.empty() || e.lines.empty() || !subset_of(e.key, hand_key) || (settled_only && !book_settled(e)) ||
+		   !e.lines.front().plays())
 			continue;
 		if(!best || e.key.size() > best->key.size() ||
 		   (e.key.size() == best->key.size() && e.lines.front().mean_held() > best->lines.front().mean_held()))
@@ -317,11 +336,19 @@ HandKeys opening_keys(const CardDB& db, const Evaluator& ev, const Deck& deck, i
 	std::stable_sort(big.begin(), big.end(), [](const HandKey& a, const HandKey& b) { return a.exact > b.exact; });
 	hk.keys = std::move(small);
 	hk.keys.insert(hk.keys.end(), big.begin(), big.end());
-	// the filler: the deck's non-engine cards, most copies first
+	// the filler: the deck's hand traps, most copies first (other non-engine cards only if it has
+	// too few hand traps to fill a hand)
 	std::map<uint32_t, int> other;
 	for(uint32_t c : deck.main)
-		if(!ev.role(0, c).engine)
+		if(!ev.role(0, c).engine && ev.role(0, c).hand_trap)
 			++other[db.script_id(c)];
+	int traps = 0;
+	for(const auto& [c, n] : other)
+		traps += n;
+	if(traps < 4)
+		for(uint32_t c : deck.main)
+			if(!ev.role(0, c).engine && !ev.role(0, c).hand_trap)
+				++other[db.script_id(c)];
 	std::vector<std::pair<int, uint32_t>> by;
 	for(const auto& [c, n] : other)
 		by.push_back({-n, c});
@@ -418,13 +445,18 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 	if(checks.empty()) {
 		// one way to start (or no hand trap anywhere): its line, planned
 		auto starts = searcher.list_openers(roots[0], 0, cfg);
-		// (not a line that starts by throwing away a hand trap of its own: see list_openers)
+		// (not a line that starts by throwing away a hand trap of its own: see list_openers; nor one that
+		// starts by answering the opponent)
 		auto wasted = [&](const Trajectory& t) {
 			for(const auto& st : t.steps) {
 				if(st.player != 0 || st.minor || step_pass(st))
 					continue;
+				// (a first play answering the opponent isn't an opener either: the book's lines have them
+				// pass, and replayed so it lands in an empty window)
+				if(st.answer)
+					return true;
 				return st.code && (st.kind == OptKind::Activate || st.kind == OptKind::MSet) && eval.role(0, st.code).hand_trap &&
-				       !eval.role(0, st.code).engine && !st.answer;
+				       !eval.role(0, st.code).engine;
 			}
 			return false;
 		};
@@ -436,7 +468,11 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 			Trajectory line = best.steps.empty() ? starts.front().prefix : best;
 			const size_t keep = best.steps.empty() ? line.steps.size() : 0;
 			line.root = 0;
-			if(searcher.plan_opener(roots[0], line, keep, 0, cfg, std::max(1.0, seconds - elapsed()), 2)) {
+			const Trajectory before = line;
+			const bool planned = searcher.plan_opener(roots[0], line, keep, 0, cfg, std::max(1.0, seconds - elapsed()), 2);
+			if(planned && wasted(line) && !before.steps.empty())
+				line = before;  // (planning may start it with a wasted hand trap: the line as found)
+			if(planned && !wasted(line)) {
 				OpenerCheck oc;
 				oc.label = first_action(line, 0);
 				oc.line = line;
