@@ -102,7 +102,7 @@ int usage() {
 	             "  ygoe-cli openers <state.txt> [--library lib.json] [--top 4] [--only a,b] [--repeat 4] [--plan-seconds 8] [--lines]\n"
 	             "                   (how steadily the line after each way to start the turn is found)\n"
 	             "  ygoe-cli book-keys <deck.ydk> [--top 30] [--book book.json]   (the opening hands' keys, in build order)\n"
-	             "  ygoe-cli book <deck.ydk> [--book old.json] [--out book.json] [--minutes 70] [--per-key 60] [--library lib.json] [--only a,b]\n"
+	             "  ygoe-cli book <deck.ydk> [--book old.json] [--out book.json] [--minutes 90] [--per-key 120] [--builds 3] [--library lib.json] [--only a,b]\n"
 	             "                   (the opening book: the best going-first lines per hand, book.h)\n"
 	             "  ygoe-cli profile <deck.ydk>\n"
 	             "  ygoe-cli side <mine.ydk> <theirs.ydk> [--simulate N] [--iterations N]\n"
@@ -372,8 +372,9 @@ int cmd_openers(const CardDB& db, ScriptCache& scripts, const Args& a) {
 // hands (its engine cards), in the order the book builds them, with the share of hands each covers.
 // book <deck.ydk> [--book old.json] [--out book.json] [--minutes 70] [--per-key 60] [--refresh 0.1]
 //   [--library lib.json] [--only "card,card"] [--max-keys N] [--built name] [--seed S]: the opening
-//   book (book.h): entries for the keys not in --book yet, in order, until --minutes (--refresh of
-//   the time rebuilds the oldest entries). Saved after each entry.
+//   book (book.h): each key built until its builds agree (--builds a run, default 3), in order, until
+//   --minutes (--refresh of the time adds a build to the settled entries built longest ago). Saved
+//   after each build. --only: that key, --builds times (default 1).
 int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_only) {
 	if(a.pos.size() < 2)
 		return usage();
@@ -404,8 +405,8 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 	};
 	auto report = [&](const char* what) {
 		auto [ex, any] = hk.coverage(book);
-		std::printf("%s: %zu entries; %.0f%% of opening hands have their own, %.0f%% their own or one for part of their engine cards\n",
-		            what, book.size(), 100 * ex, 100 * any);
+		std::printf("%s: %zu entries, %zu settled; %.0f%% of opening hands have a settled one of their own, %.0f%% one for all or part of their engine cards\n",
+		            what, book.size(), book.settled(), 100 * ex, 100 * any);
 	};
 	if(keys_only) {
 		const int top = std::stoi(a.get("top", "30"));
@@ -427,7 +428,7 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 		auto v = json::Value::parse(ls.str());
 		cfg.guide = std::make_shared<PieceGuide>(parse_library(db, v.is_array() ? v : v["library"]), &db);
 	}
-	const double budget = std::stod(a.get("minutes", "70")) * 60, per_key = std::stod(a.get("per-key", "60"));
+	const double budget = std::stod(a.get("minutes", "90")) * 60, per_key = std::stod(a.get("per-key", "120"));
 	const double refresh = std::stod(a.get("refresh", "0.1"));
 	const int max_keys = std::stoi(a.get("max-keys", "100000"));
 	const std::string out = a.get("out", "book.json"), built = a.get("built", "");
@@ -435,7 +436,10 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 	const uint64_t build_seed = std::stoull(a.get("build-seed", a.get("seed", "1")));
 	const auto t0 = std::chrono::steady_clock::now();
 	auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
-	std::vector<std::vector<uint32_t>> todo;
+	// Each key is built until its builds agree (book_settled): up to 3 builds a run, 5 in all, keys in
+	// order; first --refresh of the time rebuilds the settled entries built longest ago (one more
+	// build each: the planner, the board score and the format move on).
+	std::vector<std::vector<uint32_t>> keys;
 	if(a.has("only")) {
 		std::vector<uint32_t> k;
 		std::stringstream os(a.get("only", ""));
@@ -443,37 +447,59 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 			if(uint32_t c = resolve_card(db, x, deck.main))
 				k.push_back(db.script_id(c));
 		std::sort(k.begin(), k.end());
-		todo.push_back(k);
+		keys.push_back(k);
 	} else {
-		// the oldest entries first for the refresh share, then the keys not in the book, in order
-		std::vector<const BookEntry*> old;
-		for(const auto& e : book.entries)
-			old.push_back(&e);
-		std::stable_sort(old.begin(), old.end(), [](const BookEntry* x, const BookEntry* y) { return x->day < y->day; });
-		const size_t n_refresh = static_cast<size_t>(budget * refresh / per_key);
-		for(size_t i = 0; i < old.size() && i < n_refresh; ++i)
-			todo.push_back(old[i]->key);
 		for(const auto& k : hk.keys)
-			if(!book.exact(k.key))
-				todo.push_back(k.key);
+			keys.push_back(k.key);
 	}
-	int added = 0, rebuilt = 0;
+	int added = 0, rebuilt = 0, builds = 0;
 	report("book before");
-	for(size_t i = 0; i < todo.size() && static_cast<int>(i) < max_keys; ++i) {
-		if(elapsed() + per_key > budget && i > 0)
-			break;
-		const bool had = book.exact(todo[i]) != nullptr;
-		auto e = build_book_entry(db, scripts, deck, todo[i], hk.filler, cfg, per_key, build_seed + i * 7919u,
+	auto build = [&](const std::vector<uint32_t>& key) {
+		const bool had = book.exact(key) != nullptr;
+		auto e = build_book_entry(db, scripts, deck, key, hk.filler, cfg, per_key, build_seed + static_cast<uint64_t>(builds) * 7919u,
 		                          [](const std::string& m) { std::printf("%s\n", m.c_str()); std::fflush(stdout); });
+		++builds;
 		e.built = built;
 		if(e.lines.empty())
-			continue;
-		book.put(std::move(e));
+			return false;
+		book.add_build(std::move(e));
 		(had ? rebuilt : added)++;
 		std::ofstream(out) << book.to_json(db);
+		return true;
+	};
+	auto time_left = [&] { return elapsed() + per_key <= budget || builds == 0; };
+	if(!a.has("only")) {
+		std::vector<const BookEntry*> old;
+		for(const auto& e : book.entries)
+			if(book_settled(e))
+				old.push_back(&e);
+		std::stable_sort(old.begin(), old.end(), [](const BookEntry* x, const BookEntry* y) { return x->day < y->day; });
+		std::vector<std::vector<uint32_t>> refresh_keys;
+		for(size_t i = 0; i < old.size() && i < static_cast<size_t>(budget * refresh / per_key); ++i)
+			refresh_keys.push_back(old[i]->key);
+		for(const auto& k : refresh_keys)
+			if(time_left())
+				build(k);
+	}
+	const int per_run = std::stoi(a.get("builds", a.has("only") ? "1" : "3"));
+	int keys_done = 0;
+	for(const auto& k : keys) {
+		if(!time_left() || keys_done >= max_keys)
+			break;
+		const BookEntry* e = book.exact(k);
+		if(e && (book_settled(*e) || e->builds >= 5) && !a.has("only"))
+			continue;
+		++keys_done;
+		for(int n = 0; n < per_run && time_left(); ++n) {
+			if(!build(k))
+				break;
+			e = book.exact(k);
+			if(!a.has("only") && e && (book_settled(*e) || e->builds >= 5))
+				break;
+		}
 	}
 	std::ofstream(out) << book.to_json(db);
-	std::printf("%d entries added, %d rebuilt in %.0f min\n", added, rebuilt, elapsed() / 60);
+	std::printf("%d builds: %d new entries, %d more builds of earlier ones, in %.0f min\n", builds, added, rebuilt, elapsed() / 60);
 	report("book");
 	return 0;
 }

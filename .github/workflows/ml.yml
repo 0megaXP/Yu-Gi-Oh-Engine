@@ -278,7 +278,16 @@ jobs:
           # and 15% from real end boards (data/end_boards.jsonl): the format deck that left the
           # board goes first, any format deck second
           [ -s data/end_boards.jsonl ] && extra="$extra --boards data/end_boards.jsonl --board-share 0.15"
-          echo "iterations $it; libraries: $(ls libs | wc -l); options:$extra"
+          # the format decks' opening books (the book job's, ml-data): going first, the bots play their settled lines
+          mkdir -p books
+          GH_TOKEN=${{ github.token }} gh release download ml-data --pattern 'book-*.json.gz' --dir books 2>/dev/null || true
+          for f in books/book-*.json.gz; do
+            [ -f "$f" ] || continue
+            n=$(basename "$f" .json.gz); n=${n#book-}
+            gunzip -c "$f" > "books/$n.json" && rm -f "$f"
+          done
+          extra="$extra --books books"
+          echo "iterations $it; libraries: $(ls libs | wc -l); opening books: $(ls books/*.json 2>/dev/null | wc -l); options:$extra"
           mkdir -p out
           # a move that doesn't return even after being cancelled: the game as a replay in stuck/
           export YGOE_STUCK_DIR=stuck
@@ -577,6 +586,47 @@ jobs:
           path: arena/
           retention-days: 14
 
+  book:
+    # The opening book (engine/src/book.h): each format deck's best going-first lines per opening
+    # hand (its engine cards), worked out with 2 minutes a build beside the arena, each hand built
+    # until its builds agree (up to 3 builds a run, 5 in all); book-<deck>.json.gz in ml-data. The
+    # next run's self-play bots play from the settled entries (--books).
+    needs: [build, libraries, train]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 115
+    env:
+      GH_TOKEN: ${{ github.token }}
+    strategy:
+      fail-fast: false
+      matrix:
+        deck: ${{ fromJson(needs.build.outputs.decks) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: engine
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: library-*
+          path: libs
+          merge-multiple: true
+      - name: Opening book
+        run: |
+          chmod +x build/ygoe-cli
+          name=$(basename "${{ matrix.deck }}" .ydk)
+          gh release download ml-data --pattern "book-$name.json.gz" 2>/dev/null && gunzip -f "book-$name.json.gz" || true
+          old=""; [ -s "book-$name.json" ] && old="--book book-$name.json"
+          lib=""; [ -s "libs/$name.json" ] && lib="--library libs/$name.json"
+          # (--seed 1: the same hands every run, so the keys keep their order; the builds' own seed is the run's)
+          timeout 100m build/ygoe-cli book "${{ matrix.deck }}" $old $lib --minutes 90 --per-key 120 --seed 1 \
+            --build-seed ${{ github.run_id }} --built "night-${{ github.run_id }}" --out "new-$name.json" || true
+          if [ -s "new-$name.json" ]; then
+            mv "new-$name.json" "book-$name.json"
+            gzip -f "book-$name.json"
+            gh release upload ml-data "book-$name.json.gz" --clobber
+          fi
+
   keep:
     needs: [train, arena]
     if: always() && needs.train.result == 'success'
@@ -732,7 +782,8 @@ jobs:
   # skipped slots and once didn't fire at all; the hourly schedule stays as a backup. Not after a
   # cancelled run (cancelling stops the chain; the hourly gate or a manual start picks it up).
   next:
-    needs: [gate, keep]
+    # (after the book too: the next run's self-play reads the books it uploads)
+    needs: [gate, keep, book]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

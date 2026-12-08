@@ -97,6 +97,7 @@ bool OpeningBook::parse(const CardDB& db, const std::string& text, std::string* 
 		std::sort(be.key.begin(), be.key.end());
 		be.filler = ids_from(db, e["filler"]);
 		be.day = static_cast<int>(e["day"].integer(0));
+		be.builds = static_cast<int>(e["builds"].integer(1));
 		be.seconds = e["seconds"].num(0);
 		be.built = e["built"].str();
 		for(const auto& l : e["lines"].items()) {
@@ -104,6 +105,10 @@ bool OpeningBook::parse(const CardDB& db, const std::string& text, std::string* 
 			bl.first = l["first"].str();
 			bl.clean = l["clean"].num(0);
 			bl.held = l["held"].num(0);
+			bl.builds = static_cast<int>(l["builds"].integer(1));
+			bl.wins = static_cast<int>(l["wins"].integer(0));
+			bl.held_sum = l["held_sum"].num(bl.held * bl.builds);
+			bl.clean_sum = l["clean_sum"].num(bl.clean * bl.builds);
 			for(const auto& s : l["steps"].items())
 				bl.steps.push_back(step_from(db, s));
 			for(const auto& h : l["hits"].items()) {
@@ -130,12 +135,13 @@ std::string OpeningBook::to_json(const CardDB& db) const {
 	o << "{\"deck\":" << json::quote(deck) << ",\"entries\":[";
 	for(size_t i = 0; i < entries.size(); ++i) {
 		const BookEntry& e = entries[i];
-		o << (i ? ",\n" : "\n") << "{\"key\":" << ids_json(db, e.key) << ",\"filler\":" << ids_json(db, e.filler) << ",\"day\":" << e.day
+		o << (i ? ",\n" : "\n") << "{\"key\":" << ids_json(db, e.key) << ",\"filler\":" << ids_json(db, e.filler) << ",\"day\":" << e.day << ",\"builds\":" << e.builds << ",\"settled\":" << (book_settled(e) ? 1 : 0)
 		  << ",\"seconds\":" << num(e.seconds) << ",\"built\":" << json::quote(e.built) << ",\"lines\":[";
 		for(size_t j = 0; j < e.lines.size(); ++j) {
 			const BookLine& l = e.lines[j];
 			o << (j ? "," : "") << "{\"first\":" << json::quote(l.first) << ",\"clean\":" << num(l.clean) << ",\"held\":" << num(l.held)
-			  << ",\"steps\":" << steps_json(db, l.steps) << ",\"hits\":[";
+			  << ",\"builds\":" << l.builds << ",\"wins\":" << l.wins << ",\"held_sum\":" << num(l.held_sum)
+			  << ",\"clean_sum\":" << num(l.clean_sum) << ",\"steps\":" << steps_json(db, l.steps) << ",\"hits\":[";
 			for(size_t k = 0; k < l.hits.size(); ++k) {
 				const BookHit& h = l.hits[k];
 				o << (k ? "," : "") << "{\"card\":" << db.official_id(h.code) << ",\"chance\":" << num(h.chance) << ",\"damage\":" << num(h.damage)
@@ -159,6 +165,75 @@ void OpeningBook::put(BookEntry e) {
 	entries.push_back(std::move(e));
 }
 
+bool book_settled(const BookEntry& e) {
+	if(e.lines.empty() || e.builds < 2)
+		return false;
+	const BookLine& top = e.lines.front();
+	if(e.builds >= 5 || top.wins >= 3)
+		return true;
+	if(top.builds < 2)
+		return false;
+	for(size_t i = 1; i < e.lines.size(); ++i)
+		if(e.lines[i].mean_held() > top.mean_held() - 0.05)
+			return false;
+	return true;
+}
+
+size_t OpeningBook::settled() const {
+	size_t n = 0;
+	for(const auto& e : entries)
+		n += book_settled(e);
+	return n;
+}
+
+void OpeningBook::add_build(BookEntry b) {
+	std::sort(b.key.begin(), b.key.end());
+	for(size_t i = 0; i < b.lines.size(); ++i) {
+		BookLine& l = b.lines[i];
+		l.builds = 1;
+		l.wins = i == 0 ? 1 : 0;
+		l.held_sum = l.held;
+		l.clean_sum = l.clean;
+	}
+	b.builds = 1;
+	BookEntry* e = nullptr;
+	for(auto& x : entries)
+		if(x.key == b.key)
+			e = &x;
+	if(!e) {
+		entries.push_back(std::move(b));
+		return;
+	}
+	e->builds += 1;
+	e->day = b.day;
+	e->seconds = b.seconds;
+	e->built = b.built;
+	for(auto& nl : b.lines) {
+		auto it = std::find_if(e->lines.begin(), e->lines.end(), [&](const BookLine& l) { return l.first == nl.first; });
+		if(it == e->lines.end()) {
+			e->lines.push_back(std::move(nl));
+			continue;
+		}
+		it->builds += 1;
+		it->wins += nl.wins;
+		it->held_sum += nl.held;
+		it->clean_sum += nl.clean;
+		if(nl.held > it->held) {  // this build's line is the better one to play
+			it->held = nl.held;
+			it->clean = nl.clean;
+			it->steps = std::move(nl.steps);
+			it->hits = std::move(nl.hits);
+		}
+	}
+	std::stable_sort(e->lines.begin(), e->lines.end(), [](const BookLine& x, const BookLine& y) {
+		// (a first play judged once doesn't outrank one judged more often by luck alone)
+		const double px = x.mean_held() - (x.builds < 2 ? 0.03 : 0), py = y.mean_held() - (y.builds < 2 ? 0.03 : 0);
+		return px > py;
+	});
+	if(e->lines.size() > 5)
+		e->lines.resize(5);
+}
+
 const BookEntry* OpeningBook::exact(const std::vector<uint32_t>& key) const {
 	for(const auto& e : entries)
 		if(e.key == key)
@@ -166,20 +241,20 @@ const BookEntry* OpeningBook::exact(const std::vector<uint32_t>& key) const {
 	return nullptr;
 }
 
-const BookEntry* OpeningBook::find(const std::vector<uint32_t>& hand_key, bool* is_exact) const {
+const BookEntry* OpeningBook::find(const std::vector<uint32_t>& hand_key, bool* is_exact, bool settled_only) const {
 	if(is_exact)
 		*is_exact = false;
-	if(const BookEntry* e = exact(hand_key)) {
+	if(const BookEntry* e = exact(hand_key); e && (!settled_only || book_settled(*e))) {
 		if(is_exact)
 			*is_exact = true;
 		return e;
 	}
 	const BookEntry* best = nullptr;
 	for(const auto& e : entries) {
-		if(e.key.empty() || e.lines.empty() || !subset_of(e.key, hand_key))
+		if(e.key.empty() || e.lines.empty() || !subset_of(e.key, hand_key) || (settled_only && !book_settled(e)))
 			continue;
 		if(!best || e.key.size() > best->key.size() ||
-		   (e.key.size() == best->key.size() && e.lines.front().held > best->lines.front().held))
+		   (e.key.size() == best->key.size() && e.lines.front().mean_held() > best->lines.front().mean_held()))
 			best = &e;
 	}
 	return best;
@@ -275,7 +350,6 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 	sc.decks[0] = deck;
 	sc.me = 0;
 	sc.knowledge = Knowledge::Real;
-	sc.seed = seed;
 	for(uint32_t c : entry.key)
 		sc.hand[0].push_back(db.official_id(c));
 	for(size_t i = 0; i < filler.size() && sc.hand[0].size() < 5; ++i) {
@@ -287,7 +361,13 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 	// their decks: the format's, by how often each is met
 	std::vector<Deck> theirs;
 	const auto lib = db.deck_library();
-	std::mt19937_64 rng(seed * 0x9E3779B97F4A7C15ull + 17);
+	// The same opponents for every build of a key (drawn from the key, not the build's seed): builds
+	// then differ only by the searches' luck, and their scores compare.
+	uint64_t kh = 1469598103934665603ull;
+	for(uint32_t c : entry.key)
+		kh = (kh ^ c) * 1099511628211ull;
+	std::mt19937_64 rng(kh);
+	sc.seed = kh;  // (their hands and Deck orders too)
 	const int samples = 12;
 	if(lib && !lib->empty()) {
 		std::vector<double> w;

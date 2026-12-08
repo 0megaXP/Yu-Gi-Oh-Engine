@@ -137,8 +137,9 @@ grep -qE "^ +1  exact .*Elfnote" "$OUT/book-keys.txt"
 build/ygoe-cli book examples/decks/elfnote_koller_wien_2026-11.ydk --only "Elfnote Lucina" --per-key 8 --iterations 600 \
   --out "$OUT/book.json" 2>/dev/null | tail -2
 python3 -c "import json,sys; b=json.load(open(sys.argv[1])); e=b['entries']; assert len(e)==1 and e[0]['lines'] and e[0]['lines'][0]['steps'], e" "$OUT/book.json"
-# seed 6: a hand with Lucina and two other engine cards: the entry for part of it is found
-YGOE_BOT_DEBUG=1 timeout 300 build/ygoe-cli duel examples/decks/elfnote_koller_wien_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
+# seed 6: a hand with Lucina and two other engine cards: the entry for part of it is found (one build:
+# not settled, so the test asks for unsettled entries too)
+YGOE_BOOK_UNSETTLED=1 YGOE_BOT_DEBUG=1 timeout 300 build/ygoe-cli duel examples/decks/elfnote_koller_wien_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
   --bot0 normal --bot1 normal --turns 1 --seed 6 --book0 "$OUT/book.json" > /dev/null 2> "$OUT/book-duel.err"
 grep -m3 "opening book" "$OUT/book-duel.err"
 grep -q "opening book: 3 engine cards in hand, an entry for 1 of them" "$OUT/book-duel.err"

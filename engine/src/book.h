@@ -40,16 +40,23 @@ struct BookHit {
 
 struct BookLine {
 	std::string first;      // the first play
-	double clean = 0, held = 0;
+	double clean = 0, held = 0;  // of the best build's line (the steps below)
 	std::vector<Step> steps;  // from the start of the turn, the opponent passing
 	std::vector<BookHit> hits;
+	// Over the builds of the entry: how many judged this first play, how many ranked it first, and
+	// the sums of its scores (one build is noisy: 8 Dec, 5 of 12 keys built twice agreed).
+	int builds = 0, wins = 0;
+	double held_sum = 0, clean_sum = 0;
+	double mean_held() const { return builds ? held_sum / builds : held; }
+	double mean_clean() const { return builds ? clean_sum / builds : clean; }
 };
 
 struct BookEntry {
 	std::vector<uint32_t> key;     // engine cards in the hand (script ids, sorted)
 	std::vector<uint32_t> filler;  // the other cards of the hand it was built with (script ids)
-	std::vector<BookLine> lines;   // best first (by held)
-	int day = 0;                   // the day it was built (days since 1970, UTC)
+	std::vector<BookLine> lines;   // best first (by average held)
+	int builds = 0;                // times it was built
+	int day = 0;                   // the day it was last built (days since 1970, UTC)
 	double seconds = 0;            // its budget
 	std::string built;             // the run / commit that built it
 };
@@ -62,12 +69,23 @@ public:
 	std::string to_json(const CardDB& db) const;
 	// Adds or replaces the entry with the same key.
 	void put(BookEntry e);
+	// Adds one build of an entry (build_book_entry): its first plays join the entry's records (a
+	// build's best line replaces the stored one when it scores better), its top one gets a win.
+	void add_build(BookEntry built);
 	const BookEntry* exact(const std::vector<uint32_t>& key) const;
 	// The entry for a hand with these engine cards: its own, else the one with the most engine cards
-	// whose key is inside it (null: none). `is_exact` says which.
-	const BookEntry* find(const std::vector<uint32_t>& hand_key, bool* is_exact = nullptr) const;
+	// whose key is inside it (null: none). `is_exact` says which. Settled entries only, unless asked.
+	const BookEntry* find(const std::vector<uint32_t>& hand_key, bool* is_exact = nullptr, bool settled_only = true) const;
 	size_t size() const { return entries.size(); }
+	size_t settled() const;
 };
+
+// An entry whose builds agree enough to play: built at least twice, and its top first play won 3
+// builds, or leads every other first play on average by 0.05 (or it was built 5 times: the best on
+// average).
+bool book_settled(const BookEntry& e);
+
+
 
 // The deck's engine cards among `cards` (script ids, sorted, copies kept): the key of a hand.
 std::vector<uint32_t> engine_key(const CardDB& db, const Evaluator& ev, uint8_t player, const std::vector<uint32_t>& cards);

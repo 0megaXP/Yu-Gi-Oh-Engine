@@ -1048,7 +1048,9 @@ int LiveDuel::choose(BotLevel level) {
 			cards.push_back(c.code);
 		bool is_exact = false;
 		const auto hand_key = engine_key(db_, *eval_, d.player, cards);
-		const BookEntry* e = books_[d.player]->find(hand_key, &is_exact);
+		// (YGOE_BOOK_UNSETTLED=1: entries whose builds don't agree yet too, for tests)
+		static const bool unsettled = std::getenv("YGOE_BOOK_UNSETTLED") != nullptr;
+		const BookEntry* e = books_[d.player]->find(hand_key, &is_exact, !unsettled);
 		static const bool bdbg = std::getenv("YGOE_BOT_DEBUG") || std::getenv("YGOE_PLAN_DEBUG");
 		if(bdbg) {
 			std::string k;
