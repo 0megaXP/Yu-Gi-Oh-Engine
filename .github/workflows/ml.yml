@@ -100,7 +100,10 @@ jobs:
           # the 3 best archetypes by results, then the 5 most used of the others (tools/ml/meta.py);
           # the decks in the repo when the site can't be read
           mkdir -p format meta
-          if python3 tools/ml/meta.py --out-decks format --out-lists meta/lists.json --report meta/report.json; then
+          # --include: archetypes Filippo wants learned anyway, each in place of the last usage pick
+          # (its best list of the last 26 weeks; Branded Despia from 9 Dec)
+          if python3 tools/ml/meta.py --out-decks format --out-lists meta/lists.json --report meta/report.json \
+              --include "Branded Despia"; then
             echo "decks picked from YGOPRODeck's top cuts"
           else
             rm -f format/*.ydk meta/lists.json

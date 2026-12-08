@@ -2,7 +2,8 @@
 """The format's decks for learning: picked from the last weeks' tournament top cuts.
 
 usage: meta.py --out-decks format/ --out-lists lists.json --report meta_report.json
-               [--weeks 2] [--by-results 3] [--by-usage 5] [--cache pages.json]
+               [--weeks 2] [--by-results 3] [--by-usage 5] [--include NAME ...] [--include-weeks 26]
+               [--cache pages.json]
 
 Reads YGOPRODeck's "Tournament Meta Decks" (TCG top cuts: deck, tournament, placement, players,
 date, the lists) for the last --weeks weeks, and groups them by archetype (YGOPRODeck's deck
@@ -14,7 +15,10 @@ name, e.g. "Ars Magna Elfnote").
   usage:   how many top-cut lists the archetype had
 
 The decks are the --by-results best archetypes by results, then the --by-usage most used of
-the others. Each is written as one .ydk: its best scoring list (the most recent on a tie). All
+the others. --include names an archetype Filippo wants learned (YGOPRODeck's deck name, e.g.
+"Branded Despia"): its best list of the last --include-weeks weeks takes the place of the last
+usage pick (none found: the usual decks; its lists join the deck library too). Each is written as
+one .ydk: its best scoring list (the most recent on a tie). All
 the window's lists go to --out-lists, for the deck library the bots guess opponents from
 (decklib.py). With fewer than 3 archetypes found (no network, the site changed) it writes
 nothing and exits 1, so the pipeline keeps the decks it has.
@@ -115,16 +119,20 @@ def main():
     ap.add_argument("--weeks", type=int, default=2)
     ap.add_argument("--by-results", type=int, default=3)
     ap.add_argument("--by-usage", type=int, default=5)
+    ap.add_argument("--include", action="append", default=[], help="an archetype to learn anyway (its best list)")
+    ap.add_argument("--include-weeks", type=int, default=26)
     ap.add_argument("--cache", help="read the pages from this file instead of the site (tests)")
     a = ap.parse_args()
     today = datetime.date.today()
     since = today - datetime.timedelta(weeks=a.weeks)
+    # (an included archetype is looked for further back: the pages are read up to there)
+    reach = today - datetime.timedelta(weeks=max(a.weeks, a.include_weeks if a.include else 0))
     rows = []
     if a.cache:
         rows = json.load(open(a.cache))
     else:
         limit, offset = 50, 0
-        for _ in range(40):
+        for _ in range(40 if not a.include else 160):
             try:
                 page = fetch(offset, limit)
             except Exception as e:  # network, site change
@@ -134,16 +142,20 @@ def main():
                 break
             rows += page
             dates = [when(d, today) for d in page]
-            if all(x is not None and x < since for x in dates):
+            if all(x is not None and x < reach for x in dates):
                 break  # past the window (newest first)
             offset += len(page)
             time.sleep(1.0)
     lists, seen = [], set()
+    older = []  # lists of the included archetypes from before the window
+    wanted = [w.strip().lower() for w in a.include if w.strip()]
     for d in rows:
         if not tcg(d):
             continue
         day = when(d, today)
-        if day is None or day < since:
+        if day is None or day < reach:
+            continue
+        if day < since and str(d.get("deck_name") or "").strip().lower() not in wanted:
             continue
         main_deck = cards(d.get("main_deck"))
         if len(main_deck) < 40:
@@ -153,7 +165,7 @@ def main():
             continue
         seen.add(str(key))
         size = players(d)
-        lists.append({
+        (lists if day >= since else older).append({
             "archetype": str(d.get("deck_name") or "?").strip(),
             "player": str(d.get("tournamentPlayerName") or "").strip(),
             "event": str(d.get("tournamentName") or "").strip(),
@@ -173,9 +185,24 @@ def main():
         sys.exit(1)
     pick_r = results[:a.by_results]
     pick_u = [k for k in usage if k not in pick_r][:a.by_usage]
+    # the included archetypes (matched by name, any case), each in place of the last usage pick
+    included = []
+    for w in wanted:
+        names = [k for k in set(by) | {l["archetype"] for l in older} if k.lower() == w]
+        if not names:
+            print(f"--include {w!r}: no list in the last {a.include_weeks} weeks' top cuts", file=sys.stderr)
+            continue
+        k = names[0]
+        if k in pick_r or k in pick_u:
+            continue
+        by[k] = by.get(k, []) + [l for l in older if l["archetype"] == k]
+        lists += [l for l in older if l["archetype"] == k]  # (the deck library meets it too)
+        if pick_u:
+            pick_u.pop()
+        included.append(k)
     os.makedirs(a.out_decks, exist_ok=True)
     chosen = []
-    for k in pick_r + pick_u:
+    for k in pick_r + pick_u + included:
         best = max(by[k], key=lambda l: (l["points"], l["date"]))
         slug = re.sub(r"[^a-z0-9]+", "-", k.lower()).strip("-")
         who = re.sub(r"[^a-z0-9]+", "-", (best["player"].split() or ["player"])[-1].lower()).strip("-") or "player"
@@ -186,7 +213,7 @@ def main():
             f.write("".join(f"{c}\n" for c in best["main"]))
             f.write("#extra\n" + "".join(f"{c}\n" for c in best["extra"]))
             f.write("!side\n" + "".join(f"{c}\n" for c in best["side"]))
-        chosen.append({"archetype": k, "why": "results" if k in pick_r else "usage", "file": name,
+        chosen.append({"archetype": k, "why": "results" if k in pick_r else "included" if k in included else "usage", "file": name,
                        "results": round(sum(l["points"] for l in by[k]), 2), "lists": len(by[k])})
     json.dump({"version": 1, "since": since.isoformat(), "lists": [
         {"name": f"{l['archetype']} ({l['player']}, {l['event']} {l['placement']})", "main": l["main"], "weight": 1}
