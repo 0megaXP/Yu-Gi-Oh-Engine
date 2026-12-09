@@ -183,6 +183,14 @@ YGOE_BOOK_UNSETTLED=1 YGOE_BOT_DEBUG=1 timeout 300 build/ygoe-cli duel examples/
   --bot0 normal --bot1 normal --turns 1 --seed 6 --book0 "$OUT/book.json" > /dev/null 2> "$OUT/book-duel.err"
 grep -m3 "opening book" "$OUT/book-duel.err"
 grep -q "opening book, P0: 3 engine cards in hand, an entry for 1 of them" "$OUT/book-duel.err"
+# a new list of the deck carries the book over (--carry): entries whose hand cards are all still in it
+build/ygoe-cli book-keys examples/decks/elfnote_koller_wien_2026-11.ydk --top 0 --samples 4000 --book "$OUT/book.json" --carry \
+  2>/dev/null | grep "carried over" | tee "$OUT/carry.txt"
+grep -q ": 1 of 1 entries" "$OUT/carry.txt"
+lucina=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['entries'][0]['key'][0])" "$OUT/book.json")
+grep -vx "$lucina" examples/decks/elfnote_koller_wien_2026-11.ydk > "$OUT/no-lucina.ydk"
+build/ygoe-cli book-keys "$OUT/no-lucina.ydk" --top 0 --samples 4000 --book "$OUT/book.json" --carry 2>/dev/null | grep "carried over" | tee "$OUT/carry.txt"
+grep -q ": 0 of 1 entries" "$OUT/carry.txt"
 
 echo "== a stopped card script doesn't keep running the checks it calls (Tri-Brigade Revolt, a stuck self-play game of 7 Dec)"
 # the opponent answering Tri-Brigade Arms Mouser: Revolt's activation check tries every set of Beasts

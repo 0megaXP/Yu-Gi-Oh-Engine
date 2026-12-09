@@ -397,6 +397,59 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 			std::fprintf(stderr, "can't read %s: %s\n", a.get("book", "").c_str(), err.c_str());
 		book.deck = deck.name;
 	}
+	// --carry: the book is an older list's of the deck (a player's updated list, or another list of the
+	// archetype: 9 Dec, Elfnote's update reset its book from 40 settled entries of 48 to none). Its
+	// entries whose hand cards are all still in the deck, as many copies, are kept, with the lines that
+	// play only cards still in it; each counts as one build (its averages), so it plays again only
+	// once a build with this list agrees. The filler is this deck's (the line doesn't use it).
+	if(a.has("carry")) {
+		std::map<uint32_t, int> copies;
+		std::set<uint32_t> has;
+		for(const auto* part : {&deck.main, &deck.extra, &deck.side})
+			for(uint32_t c : *part) {
+				const uint32_t s = db.script_id(c);
+				if(part == &deck.main)
+					++copies[s];
+				has.insert(c);
+				has.insert(s);
+				has.insert(db.official_id(s));
+			}
+		auto in_deck = [&](uint32_t c) {
+			const CardInfo* ci = c ? db.get(c) : nullptr;
+			return !c || has.count(c) || has.count(db.script_id(c)) || (ci && (ci->type & 0x4000));  // (tokens: TYPE_TOKEN)
+		};
+		const size_t before = book.entries.size();
+		std::vector<BookEntry> kept;
+		for(auto& e : book.entries) {
+			std::map<uint32_t, int> need;
+			for(uint32_t c : e.key)
+				++need[c];
+			if(std::any_of(need.begin(), need.end(), [&](const auto& n) { return copies[n.first] < n.second; }))
+				continue;
+			e.lines.erase(std::remove_if(e.lines.begin(), e.lines.end(), [&](const BookLine& l) {
+				              return std::any_of(l.steps.begin(), l.steps.end(), [&](const Step& s) {
+					              return s.player == 0 && (!in_deck(s.code) || !std::all_of(s.picks.begin(), s.picks.end(), in_deck));
+				              });
+			              }),
+			              e.lines.end());
+			if(e.lines.empty())
+				continue;
+			std::stable_sort(e.lines.begin(), e.lines.end(), [](const BookLine& x, const BookLine& y) { return x.mean_held() > y.mean_held(); });
+			for(size_t i = 0; i < e.lines.size(); ++i) {
+				BookLine& l = e.lines[i];
+				l.held_sum = l.mean_held();
+				l.clean_sum = l.mean_clean();
+				l.builds = 1;
+				l.wins = i == 0 ? 1 : 0;
+			}
+			e.builds = 1;
+			e.filler.assign(hk.filler.begin(), hk.filler.begin() + std::min(hk.filler.size(), 5 - std::min<size_t>(5, e.key.size())));
+			kept.push_back(std::move(e));
+		}
+		book.entries = std::move(kept);
+		std::printf("carried over from %s: %zu of %zu entries (each to be confirmed by a build)\n", a.get("book", "").c_str(),
+		            book.entries.size(), before);
+	}
 	// Entries built with filler that is no longer used (before 9 Dec: any non-engine card, so a body
 	// like Comic Cat could make the line) are built again.
 	{

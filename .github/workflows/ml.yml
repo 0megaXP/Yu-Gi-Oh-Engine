@@ -621,6 +621,19 @@ jobs:
           name=$(basename "${{ matrix.deck }}" .ydk)
           gh release download ml-data --pattern "book-$name.json.gz" 2>/dev/null && gunzip -f "book-$name.json.gz" || true
           old=""; [ -s "book-$name.json" ] && old="--book book-$name.json"
+          # a new list (<archetype>_<player>_<date>): carry over the book of the same player's latest
+          # older list, else of the archetype's latest (its entries still in the deck, to be confirmed)
+          if [ -z "$old" ]; then
+            same=${name%_*}; arch=${same%_*}
+            books=$(gh api "repos/${{ github.repository }}/releases/tags/ml-data" --jq '.assets[].name' \
+              | sed -n 's/^book-\(.*\)\.json\.gz$/\1/p' | grep -vx "$name" || true)
+            latest() { grep "^$1_" | awk -F_ '{print $NF" "$0}' | sort | tail -1 | cut -d' ' -f2; }
+            from=$(echo "$books" | latest "$same"); [ -n "$from" ] || from=$(echo "$books" | latest "$arch")
+            if [ -n "$from" ] && gh release download ml-data --pattern "book-$from.json.gz" --clobber 2>/dev/null; then
+              gunzip -c "book-$from.json.gz" > "book-$name.json" && old="--book book-$name.json --carry"
+              echo "no book for $name yet: carrying over book-$from"
+            fi
+          fi
           lib=""; [ -s "libs/$name.json" ] && lib="--library libs/$name.json"
           # (--seed 1: the same hands every run, so the keys keep their order; the builds' own seed is the run's)
           timeout 100m build/ygoe-cli book "${{ matrix.deck }}" $old $lib --minutes 90 --per-key 120 --seed 1 \
