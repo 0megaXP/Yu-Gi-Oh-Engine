@@ -4,11 +4,14 @@ screen): night-reports.json in the ml-data release, the latest runs first.
 
 usage: night_report.py used <out.json> <dir> [...]
        night_report.py report --used used.json --arena arena.json --arena-dir arena --arena-files ids.txt
-                              --run ID --changed TEXT --reports night-reports.json --out night-reports.json
+                              --run ID --started ISO-TIME --changed TEXT --reports night-reports.json --out night-reports.json
 
 used (train job): the computers' uploads in the folders the run learned from (local-pos-*,
-local-pol-*, local-sims-*: games, policy examples, simulator duels): their names (an app knows its
-own uploads by name) and how much they held.
+local-pol-*, local-sims-*, local-ne-*, local-games-*: games, policy examples, simulator duels,
+non-engine cards): their names, how much they held, and since when (`since`, ms: the oldest upload
+still read; 0 when an archive of older ones is read too). An app counts its own uploads made
+between `since` and the run's start (`started`): names alone don't last, the archives pack them
+after a day.
 
 report (keep job): one entry for the run, added to the earlier ones (the latest 40): the uploads
 used, the test games the computers played for each undecided part (local-arena-*), each part's
@@ -38,6 +41,7 @@ def lines_of(path):
 def used(out, dirs):
     files, games = [], set()
     positions = examples = starts = moves = 0
+    since, archived = 10 ** 15, False
     for d in dirs:
         if not os.path.isdir(d):
             continue
@@ -46,10 +50,16 @@ def used(out, dirs):
             if not name.startswith("local-") or not name.endswith(".gz"):
                 continue
             kind = name.split("-")[1]
-            if kind not in ("pos", "pol", "sims"):
+            if kind not in ("pos", "pol", "sims", "ne", "games"):
                 continue
             if "-0-archive" not in name:
                 files.append(name)
+                try:
+                    since = min(since, int(name.split("-")[2]))
+                except (IndexError, ValueError):
+                    pass
+            else:
+                archived = True
             for line in lines_of(os.path.join(d, name)):
                 if kind == "pos":
                     positions += 1
@@ -65,7 +75,7 @@ def used(out, dirs):
                     moves += 1
     games.discard("")
     rep = {"files": files, "games": len(games), "positions": positions, "policy_examples": examples,
-           "sim_starts": starts, "sim_moves": moves}
+           "sim_starts": starts, "sim_moves": moves, "since": 0 if archived or not files else since}
     json.dump(rep, open(out, "w"))
     print(json.dumps({k: v for k, v in rep.items() if k != "files"}), f"({len(files)} uploads by name)")
 
@@ -86,7 +96,15 @@ def report(a):
         local = load(os.path.join(a.arena_dir, f"arena-{part}-9000.json"), {}) if a.arena_dir else {}
         parts[part] = {"decision": d.get("decision"), "pairs": d.get("pairs", 0), "pair_mean": round(d.get("pair_mean", 0.5), 4),
                        "pairs_tonight": d.get("pairs_tonight", 0), "computer_pairs": len(local.get("pairs", []))}
-    entry = {"run": a.run, "at": int(time.time()), "files": u.get("files", []) + names,
+    started = 0
+    if a.started:
+        try:
+            import datetime
+            started = int(datetime.datetime.fromisoformat(a.started.replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            started = 0
+    entry = {"run": a.run, "at": int(time.time()), "started": started or int(time.time()), "since": u.get("since", 0),
+             "files": u.get("files", []) + names,
              "games": u.get("games", 0), "positions": u.get("positions", 0), "policy_examples": u.get("policy_examples", 0),
              "sim_starts": u.get("sim_starts", 0), "sim_moves": u.get("sim_moves", 0), "parts": parts, "changed": a.changed}
     earlier = load(a.reports, {}).get("runs", []) if a.reports else []
@@ -101,7 +119,7 @@ def main():
         return
     if len(sys.argv) >= 2 and sys.argv[1] == "report":
         ap = argparse.ArgumentParser()
-        for k in ("--used", "--arena", "--arena-dir", "--arena-files", "--run", "--changed", "--reports", "--out"):
+        for k in ("--used", "--arena", "--arena-dir", "--arena-files", "--run", "--started", "--changed", "--reports", "--out"):
             ap.add_argument(k, default="")
         report(ap.parse_args(sys.argv[2:]))
         return

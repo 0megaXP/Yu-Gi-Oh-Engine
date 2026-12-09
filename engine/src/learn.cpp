@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <chrono>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <cstdio>
 #include <ctime>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <memory>
 #include <random>
@@ -16,6 +18,7 @@
 #include "carddb.h"
 #include "duel.h"
 #include "eval_params.h"
+#include "book.h"
 #include "evaluate.h"
 #include "json.h"
 #include "live.h"
@@ -169,8 +172,31 @@ public:
 	Recorder(const CardDB& db, ScriptCache& scripts, fs::path positions, fs::path examples)
 	    : db_(db), scripts_(scripts), features_(db), pos_path_(std::move(positions)), ex_path_(std::move(examples)) {}
 
-	Game play(const Deck& d0, const Deck& d1, const Bot& b0, const Bot& b1, uint64_t seed, const PlayConfig& pc,
+	// Also each game's non-engine cards (self-play's --games-out: which each side had in hand
+	// early, for the non-engine values, tools/ml/nonengine.py) to `games`, and, with `explore` > 0,
+	// the chances to use one (--ne-out, for their timing: a share of them turned around, as the
+	// nightly runs do with --ne-explore) to `ne`.
+	void card_records(fs::path games, fs::path ne, double explore) {
+		games_path_ = std::move(games);
+		ne_path_ = std::move(ne);
+		ne_explore_ = explore;
+	}
+
+	Game play(const Deck& d0, const Deck& d1, const Bot& b0, const Bot& b1, uint64_t seed, const PlayConfig& pc_in,
 	          const std::string& gid, int example_sides) {
+		PlayConfig pc = pc_in;
+		// the non-engine cards each player had in hand early (turns 1-4), and the chances to use one
+		std::set<uint32_t> seen[2];
+		struct NeChance {
+			uint8_t player;
+			std::vector<float> f;
+			bool used;
+		};
+		std::vector<NeChance> chances;
+		if(!ne_path_.empty() && ne_explore_ > 0) {
+			pc.ne_explore = ne_explore_;
+			pc.ne_hook = [&](uint8_t player, const std::vector<float>& f, bool used) { chances.push_back({player, f, used}); };
+		}
 		Evaluator base(db_, d0, d1);
 		base.set_value_net(nullptr);  // the network learns a correction to the plain evaluator
 		struct P {
@@ -186,6 +212,11 @@ public:
 		LiveDuel* current = nullptr;
 		auto record = [&](LiveDuel& live) {
 			Board b = live.duel().board();
+			if(!games_path_.empty() && !pc.start && b.turn <= 4)
+				for(uint8_t p = 0; p < 2; ++p)
+					for(const auto& c : b.hand[p])
+						if(c.code)
+							seen[p].insert(c.code);
 			if(b.turn != last_turn) {
 				last_turn = b.turn;
 				this_turn = 0;
@@ -258,6 +289,37 @@ public:
 			for(const auto& l : ex)
 				out << l << "\n";
 		}
+		if(!ne_path_.empty() && !chances.empty()) {
+			std::ofstream out(ne_path_, std::ios::app | std::ios::binary);
+			out.imbue(std::locale::classic());
+			for(const auto& c : chances) {
+				out << "{\"g\":" << json::quote(gid) << ",\"z\":" << (c.player == 0 ? g.z0 : 1.0 - g.z0) << ",\"u\":" << (c.used ? 1 : 0)
+				    << ",\"f\":[";
+				for(size_t i = 0; i < c.f.size(); ++i)
+					out << (i ? "," : "") << c.f[i];
+				out << "]}\n";
+			}
+		}
+		if(!games_path_.empty() && !pc.start) {
+			std::ofstream out(games_path_, std::ios::app | std::ios::binary);
+			out.imbue(std::locale::classic());
+			out << "{\"g\":" << json::quote(gid) << ",\"z0\":" << g.z0 << ",\"fin\":" << (g.finished ? 1 : 0) << ",\"arch\":["
+			    << archetype_key(db_, d0) << "," << archetype_key(db_, d1) << "],\"ne\":[";
+			for(int p = 0; p < 2; ++p) {
+				out << (p ? "," : "") << "[";
+				bool first = true;
+				for(const auto& c : nonengine(p ? d1 : d0)) {
+					if(c.engine() || !c.copies)
+						continue;
+					const uint32_t sid = db_.script_id(c.code);
+					out << (first ? "" : ",") << "{\"c\":" << sid << ",\"n\":" << c.copies << ",\"seen\":" << (seen[p].count(sid) ? 1 : 0)
+					    << "}";
+					first = false;
+				}
+				out << "]";
+			}
+			out << "]}\n";
+		}
 		positions += static_cast<int>(pos.size());
 		examples += static_cast<int>(ex.size());
 		return g;
@@ -266,12 +328,36 @@ public:
 	int positions = 0, examples = 0;  // written by this recorder
 
 private:
+	// a deck's non-engine cards (classified once; called under mu_)
+	const std::vector<NeCard>& nonengine(const Deck& d) {
+		auto it = ne_of_.find(&d);
+		if(it == ne_of_.end())
+			it = ne_of_.emplace(&d, classify_nonengine(db_, d)).first;
+		return it->second;
+	}
+
 	std::mutex mu_;
 	const CardDB& db_;
 	ScriptCache& scripts_;
 	Policy features_;
-	fs::path pos_path_, ex_path_;
+	fs::path pos_path_, ex_path_, games_path_, ne_path_;
+	double ne_explore_ = 0;
+	std::map<const Deck*, std::vector<NeCard>> ne_of_;
 };
+
+// A format deck's opening book (book.h), from the folder of books the app keeps (<deck name>.json);
+// null when there is none.
+std::shared_ptr<const OpeningBook> book_for(const CardDB& db, const std::string& dir, const std::string& name) {
+	if(dir.empty() || name.empty())
+		return nullptr;
+	const std::string text = read_text(fs::path(dir) / (name + ".json"));
+	if(text.empty())
+		return nullptr;
+	auto b = std::make_shared<OpeningBook>();
+	if(!b->parse(db, text) || !b->size())
+		return nullptr;
+	return b;
+}
 
 // A best-of-3 match: game 1 by a coin flip, then the loser chooses to go first or second, games
 // 2 and 3 with both decks sided for the matchup. `on_game` after each game (false: stop).
@@ -282,7 +368,8 @@ private:
 // game as a replay; the app sends these lines with the training's uploads (local-slow-*).
 std::mutex slow_mu;
 void note_slow_game(const fs::path& dir, const std::string& gid, const Game& g, bool stuck = false) {
-	if(!stuck && !g.timed_out && !g.slow_move && g.last_moves.empty())
+	// (a game cut at the turn limit carries its last moves too: it isn't one of these)
+	if(!stuck && !g.timed_out && !g.slow_move && g.why != "moves")
 		return;
 	std::ostringstream o;
 	o << "{\"game\":" << json::quote(gid) << ",\"at\":" << std::time(nullptr) << ",\"timed_out\":" << (g.timed_out ? "true" : "false")
@@ -385,7 +472,14 @@ std::string learn_deck(const CardDB& db, ScriptCache& scripts, const LearnConfig
 	std::shared_ptr<const PieceGuide> guide;
 	if(!cfg.library.empty())
 		guide = std::make_shared<PieceGuide>(cfg.library, &db);
-	const Bot opp_bot{db.value_net(), bot_policy(db, cfg.base_policy), nullptr, db.nonengine_timing()};
+	// the opponents' bots: the format's, each with its deck's opening book when the app has it
+	const auto opp_policy = bot_policy(db, cfg.base_policy);
+	std::vector<Bot> opp_bots(1 + cfg.opponents.size());
+	for(size_t i = 0; i < cfg.opponents.size(); ++i) {
+		opp_bots[1 + i] = Bot{db.value_net(), opp_policy, nullptr, db.nonengine_timing()};
+		opp_bots[1 + i].book = book_for(db, cfg.books, cfg.opponents[i].name);
+	}
+	const auto deck_book = book_for(db, cfg.books, cfg.name);
 	std::vector<Deck> decks{cfg.deck};
 	for(const auto& o : cfg.opponents)
 		decks.push_back(o.deck);
@@ -445,10 +539,13 @@ std::string learn_deck(const CardDB& db, ScriptCache& scripts, const LearnConfig
 		const double round_left = std::min(session - elapsed(), 40.0 * 60.0);
 		const double play_until = elapsed() + round_left * 0.7;
 		const double round_until = elapsed() + round_left;
-		const Bot deck_bot{net_of(net_json), bot_policy(db, pol_json), guide, db.nonengine_timing()};
+		Bot deck_bot{net_of(net_json), bot_policy(db, pol_json), guide, db.nonengine_timing()};
+		deck_bot.book = deck_book;
 
 		// 1. self-play matches, each game on disk as soon as it ends
 		Recorder rec(db, scripts, pos_path, ex_path);
+		// (and each game's non-engine cards, for the nightly non-engine values)
+		rec.card_records(dir / "games.jsonl", {}, 0);
 		int games = 0, wins = 0, finished = 0;
 		std::mutex count_mu;
 		const uint64_t round_seed = rng();
@@ -464,8 +561,8 @@ std::string learn_deck(const CardDB& db, ScriptCache& scripts, const LearnConfig
 						return false;
 					const std::string gid = match + "-g" + std::to_string(game);
 					const uint64_t seed = wr();
-					Game g = deck_first ? rec.play(dd, od, deck_bot, opp_bot, seed, pc, gid, 1)
-					                    : rec.play(od, dd, opp_bot, deck_bot, seed, pc, gid, 2);
+					Game g = deck_first ? rec.play(dd, od, deck_bot, opp_bots[opp], seed, pc, gid, 1)
+					                    : rec.play(od, dd, opp_bots[opp], deck_bot, seed, pc, gid, 2);
 					if(g.stopped)
 						return false;
 					note_slow_game(dir, gid, g);
@@ -489,6 +586,7 @@ std::string learn_deck(const CardDB& db, ScriptCache& scripts, const LearnConfig
 		total_games += games;
 		append_keep(pos_path, {}, 200000);  // the latest positions only
 		append_keep(ex_path, {}, 60000);
+		append_keep(dir / "games.jsonl", {}, 20000);
 		if(stopped() && games == 0)
 			break;
 
@@ -535,7 +633,8 @@ std::string learn_deck(const CardDB& db, ScriptCache& scripts, const LearnConfig
 		if((net_passed || pol_passed) && !stopped()) {
 			const std::string new_net = net_passed ? nr.net_json : net_json;
 			const std::string new_pol = pol_passed ? cand.to_json() : pol_json;
-			const Bot nb{net_of(new_net), bot_policy(db, new_pol), guide, db.nonengine_timing()};
+			Bot nb{net_of(new_net), bot_policy(db, new_pol), guide, db.nonengine_timing()};
+			nb.book = deck_book;
 			double sum = 0;
 			PlayConfig apc = pc;
 			apc.explore = 0;
@@ -557,8 +656,8 @@ std::string learn_deck(const CardDB& db, ScriptCache& scripts, const LearnConfig
 					const bool deck_first = k % 2 == 0;
 					const uint64_t seed = kr();
 					auto z = [&](const Bot& b) {
-						Game g = deck_first ? play_game(db, scripts, decks[0], decks[opp], seed, apc, b, opp_bot, {})
-						                    : play_game(db, scripts, decks[opp], decks[0], seed, apc, opp_bot, b, {});
+						Game g = deck_first ? play_game(db, scripts, decks[0], decks[opp], seed, apc, b, opp_bots[opp], {})
+						                    : play_game(db, scripts, decks[opp], decks[0], seed, apc, opp_bots[opp], b, {});
 						return std::make_pair(deck_first ? g.z0 : 1.0 - g.z0, g.stopped);
 					};
 					auto zn = z(nb);
@@ -653,6 +752,10 @@ std::string contribute_selfplay(const CardDB& db, ScriptCache& scripts, const Co
 		guides.push_back(lib.empty() ? nullptr : std::make_shared<PieceGuide>(std::move(lib), &db));
 	}
 	auto policy = bot_policy(db, cfg.base_policy);
+	// each deck's opening book, when the app has it (going first, its settled lines)
+	std::vector<std::shared_ptr<const OpeningBook>> books;
+	for(const auto& d : cfg.decks)
+		books.push_back(book_for(db, cfg.books, d.name));
 	PlayConfig pc;
 	pc.iterations = cfg.iterations;
 	pc.max_turns = cfg.turns;
@@ -692,6 +795,9 @@ std::string contribute_selfplay(const CardDB& db, ScriptCache& scripts, const Co
 	Siding siding(db);
 	std::mt19937_64 rng(cfg.seed ^ static_cast<uint64_t>(std::time(nullptr)));
 	Recorder rec(db, scripts, dir / "positions.jsonl", dir / "policy_examples.jsonl");
+	// the non-engine cards too, as the nightly self-play records them (--games-out, --ne-out with
+	// --ne-explore 0.15): their values and timing learn from these games as well
+	rec.card_records(dir / "games.jsonl", dir / "ne.jsonl", 0.15);
 	const fs::path status = dir / "status.json";
 	long total = counter(status, "games");
 	int games = 0;
@@ -708,7 +814,9 @@ std::string contribute_selfplay(const CardDB& db, ScriptCache& scripts, const Co
 			play_match(db, sid, decks, a, b, wr, [&](const Deck& da, const Deck& dbk, bool a_first, int game, double& za) {
 				if(stopped())
 					return false;
-				const Bot ba{db.value_net(), policy, guides[a], db.nonengine_timing()}, bb{db.value_net(), policy, guides[b], db.nonengine_timing()};
+				Bot ba{db.value_net(), policy, guides[a], db.nonengine_timing()}, bb{db.value_net(), policy, guides[b], db.nonengine_timing()};
+				ba.book = books[a];
+				bb.book = books[b];
 				const std::string gid = match + "-g" + std::to_string(game);
 				const uint64_t seed = wr();
 				Game g = a_first ? rec.play(da, dbk, ba, bb, seed, pc, gid, 3) : rec.play(dbk, da, bb, ba, seed, pc, gid, 3);
@@ -739,6 +847,8 @@ std::string contribute_selfplay(const CardDB& db, ScriptCache& scripts, const Co
 	// the folder keeps the latest games (the app uploads them as they come)
 	append_keep(dir / "positions.jsonl", {}, 200000);
 	append_keep(dir / "policy_examples.jsonl", {}, 60000);
+	append_keep(dir / "games.jsonl", {}, 20000);
+	append_keep(dir / "ne.jsonl", {}, 100000);
 	if(cfg.progress)
 		cfg.progress("idle", 0, 0);
 	return "{\"games\":" + std::to_string(games) + ",\"total_games\":" + std::to_string(total) + ",\"positions\":" +

@@ -414,6 +414,9 @@ jobs:
           mkdir -p ne-history
           gh release download ml-data --pattern 'ne-night-*.jsonl.gz' --dir ne-history 2>/dev/null || true
           gh release download ml-data --pattern 'games-night-*.jsonl.gz' --dir ne-history 2>/dev/null || true
+          # and the app's format games' non-engine cards (local-ne-*, local-games-*: as self-play's)
+          gh release download ml-data --pattern 'local-ne-*.jsonl.gz' --dir ne-history 2>/dev/null || true
+          gh release download ml-data --pattern 'local-games-*.jsonl.gz' --dir ne-history 2>/dev/null || true
           # parts still being tested from earlier runs (tools/ml/arena.py): their models and pairs
           gh release download ml-data --pattern 'arena-pending.tar.gz' 2>/dev/null && tar xzf arena-pending.tar.gz || true
           cat tonight/*.nejsonl > "ne-night-${{ github.run_id }}.jsonl" 2>/dev/null || true
@@ -467,7 +470,7 @@ jobs:
           for f in sims/*.gz; do [ -f "$f" ] && zcat "$f" | grep '"kind":"hex"' >> human-moves.jsonl; done || true
           # what the computers sent that this run learns from (the keep job reports it, the app shows it)
           mkdir -p candidate
-          python3 tools/ml/night_report.py used candidate/local-used.json history policy-history sims || true
+          python3 tools/ml/night_report.py used candidate/local-used.json history policy-history sims ne-history || true
           echo "$(wc -l < human-moves.jsonl) real players' moves as policy examples" | tee -a "$GITHUB_STEP_SUMMARY"
           build/ygoe-cli policy-train "policy-night-${{ github.run_id }}.jsonl" policy-history/*.jsonl human-moves.jsonl $init \
             --out new_policy.json --report policy_report.json --epochs 4 || echo '{}' > policy_report.json
@@ -476,9 +479,9 @@ jobs:
           shopt -s nullglob
           init=""
           [ -f data/nonengine_timing.json ] && init="--init data/nonengine_timing.json"
-          python3 tools/ml/nonengine.py timing "ne-night-${{ github.run_id }}.jsonl" ne-history/ne-night-*.jsonl $init \
+          python3 tools/ml/nonengine.py timing "ne-night-${{ github.run_id }}.jsonl" ne-history/ne-night-*.jsonl ne-history/local-ne-*.jsonl $init \
             --out new_ne_timing.json --report ne_report.json || echo '{}' > ne_report.json
-          python3 tools/ml/nonengine.py values "games-night-${{ github.run_id }}.jsonl" ne-history/games-night-*.jsonl \
+          python3 tools/ml/nonengine.py values "games-night-${{ github.run_id }}.jsonl" ne-history/games-night-*.jsonl ne-history/local-games-*.jsonl \
             --out nonengine_values.json --report values_report.json || true
       - name: Check against the current ones
         id: check
@@ -499,7 +502,7 @@ jobs:
           echo "$assets" | grep '^policy-night-' | sort -t- -k3 -n | head -n -6 | \
             while read -r old; do gh release delete-asset ml-data "$old" -y; done
           # the app's deck-learning uploads: the latest 40 of each kind
-          for kind in pos pol; do
+          for kind in pos pol ne games; do
             echo "$assets" | grep "^local-$kind-" | sort -t- -k3 -n | head -n -40 | \
               while read -r old; do gh release delete-asset ml-data "$old" -y; done
           done
@@ -785,10 +788,17 @@ jobs:
           fi
           changed="$won${won:+${changed:+, }}$changed"
           # what this run did with what people's computers sent (the app's training screen reads it)
-          gh release download ml-data --pattern 'night-reports.json' 2>/dev/null || true
+          # (the earlier runs' reports by the asset's id: a download by name failed every run, silently,
+          # and each run's list started over)
+          rid=$(gh api "repos/${{ github.repository }}/releases/tags/ml-data" --jq '.assets[] | select(.name == "night-reports.json") | .id' || true)
+          if [ -n "$rid" ]; then
+            gh api -H "Accept: application/octet-stream" "repos/${{ github.repository }}/releases/assets/$rid" > night-reports.json \
+              || { echo "::warning::the earlier night reports could not be read"; rm -f night-reports.json; }
+          fi
+          started=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}" --jq '.run_started_at' || true)
           python3 tools/ml/night_report.py report --used candidate/local-used.json --arena arena.json --arena-dir arena \
-            --arena-files local-arena/ids.txt --run "${{ github.run_id }}" --changed "$changed" --reports night-reports.json \
-            --out night-reports.json && gh release upload ml-data night-reports.json --clobber || true
+            --arena-files local-arena/ids.txt --run "${{ github.run_id }}" --started "$started" --changed "$changed" \
+            --reports night-reports.json --out night-reports.json && gh release upload ml-data night-reports.json --clobber || true
           if [ -n "$changed" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"

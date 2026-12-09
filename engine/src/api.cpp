@@ -479,6 +479,7 @@ std::string Engine::learn(const Value& req) {
 			c.base_policy = file_text(data_dir_ + "/policy.json");
 			if(req["pool"].is_array())
 				c.pool = parse_library(db_, req["pool"]);
+			c.books = req["books"].str();  // the format decks' opening books the app keeps (optional)
 			c.cancel = &cancel_;
 			c.progress = progress;
 			out = contribute_selfplay(db_, *scripts_, c);
@@ -533,6 +534,7 @@ std::string Engine::learn(const Value& req) {
 	cfg.base_policy = file_text(data_dir_ + "/policy.json");
 	if(req["library"].is_array())
 		cfg.library = parse_library(db_, req["library"]);
+	cfg.books = req["books"].str();  // the format decks' opening books the app keeps (optional)
 	cfg.cancel = &cancel_;
 	cfg.progress = [this](const std::string& phase, int done, int total) { set_progress(phase, done, total); };
 	set_progress("Starting", 0, 1);

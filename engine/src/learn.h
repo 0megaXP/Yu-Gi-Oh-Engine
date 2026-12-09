@@ -46,6 +46,9 @@ struct LearnConfig {
 	std::string base_net;          // the format's network and policy (JSON), where the deck starts
 	std::string base_policy;
 	std::vector<LibraryPiece> library;  // the deck's combo pieces (pieces.h), optional
+	// The format decks' opening books (book.h; the nightly book job's, <deck name>.json), optional:
+	// going first, a deck with a book plays its settled lines, as the nightly self-play's bots do.
+	std::string books;
 	const std::atomic<bool>* cancel = nullptr;
 	std::function<void(const std::string& phase, int done, int total)> progress;
 };
@@ -64,6 +67,7 @@ struct ContributeConfig {
 	uint64_t seed = 1;
 	std::string base_policy;            // the format's policy (JSON)
 	std::vector<LibraryPiece> pool;     // the shared pool of combo pieces (combo-pool.json)
+	std::string books;                  // the format decks' opening books (LearnConfig::books), optional
 	const std::atomic<bool>* cancel = nullptr;
 	std::function<void(const std::string& phase, int done, int total)> progress;
 };

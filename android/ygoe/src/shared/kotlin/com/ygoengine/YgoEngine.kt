@@ -329,6 +329,8 @@ class YgoEngine private constructor(private var handle: Long) : Closeable {
         iterations: Int = 200,
         turns: Int = 12,
         library: String? = null,
+        /** The format decks' opening books (<deck name>.json), for the format's decks among the opponents. */
+        books: java.io.File? = null,
         onProgress: ((Progress) -> Unit)? = null,
     ): LearnReport {
         val req = JSONObject()
@@ -342,6 +344,7 @@ class YgoEngine private constructor(private var handle: Long) : Closeable {
             .put("seed", System.nanoTime())
             .put("opponents", org.json.JSONArray(opponents.map { it.toJson() }))
             .put("library", library?.let { org.json.JSONArray(it) } ?: JSONObject.NULL)
+            .put("books", books?.path ?: "")
         val text = runNative(onProgress) { YgoNative.analyze(it, req.toString()) }
         // an engine from before learning reads the request as an analysis without decks
         val o = runCatching { Parse.checked(text) }.getOrElse { e ->
@@ -366,11 +369,14 @@ class YgoEngine private constructor(private var handle: Long) : Closeable {
         minutes: Double,
         iterations: Int = 800,
         pool: String? = null,
+        /** The format decks' opening books (<deck name>.json): going first, their settled lines, as the nightly bots. */
+        books: java.io.File? = null,
         onProgress: ((Progress) -> Unit)? = null,
     ): SessionReport {
         val req = JSONObject().put("task", "contribute").put("dir", dir.path).put("minutes", minutes)
             .put("iterations", iterations).put("seed", System.nanoTime())
             .put("pool", pool?.let { runCatching { org.json.JSONArray(it) }.getOrNull() } ?: JSONObject.NULL)
+            .put("books", books?.path ?: "")
         return session(req, onProgress)
     }
 

@@ -86,4 +86,6 @@ pack inputs- inputs-0-z-archive.jsonl.gz inputs old
 pack local-pos- local-pos-0-archive.jsonl.gz lines old
 pack local-pol- local-pol-0-archive.jsonl.gz lines old
 pack local-sims- local-sims-0-archive.jsonl.gz lines old
+pack local-ne- local-ne-0-archive.jsonl.gz lines old
+pack local-games- local-games-0-archive.jsonl.gz lines old
 echo "ml-data: $(gh api --paginate "repos/$REPO/releases/tags/ml-data" --jq '.assets | length' | awk '{s+=$1} END {print s}') assets"

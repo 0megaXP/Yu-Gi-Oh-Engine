@@ -100,6 +100,8 @@ parts.append({"part": "eval_params", "hash": "h2", "model": "{}"})
 json.dump({"task": "arena", "dir": out + "/arena", "minutes": 1, "iterations": 20, "turns": 4, "decks": decks, "parts": parts}, open(out + "/arena.json", "w"))
 PY
 build/ygoe-cli json analyze "$OUT/contrib.json" | grep -q '"games":[1-9]'
+# each game's non-engine cards too, as the nightly self-play writes them (--games-out)
+grep -q '"arch":\[' "$OUT/contrib/games.jsonl"
 [ -s "$OUT/contrib/positions.jsonl" ]
 build/ygoe-cli json analyze "$OUT/deepen.json" | grep -q '"batches":[1-9]'
 ls "$OUT/deepen/newpieces/"*.json > /dev/null

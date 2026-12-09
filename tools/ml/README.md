@@ -219,6 +219,13 @@ ends, and the app uploads what was written every 15 minutes and when a session e
   deletes the files it read.
 - **One deck's own learning**: below.
 
+Format games and a deck's own learning use the format decks' opening books when the app has them
+(`"books"`: a folder of `<deck name>.json`, the book job's `book-*.json.gz` from ml-data), as the
+nightly self-play does. Format games also write each game's non-engine cards (`games.jsonl`, as
+`--games-out`) and the chances to use one with 15% of them turned around (`ne.jsonl`, as
+`--ne-out --ne-explore 0.15`), uploaded as `local-games-*` and `local-ne-*`: the non-engine values
+and timing learn from them with the runners' (`night_report.py` counts them too).
+
 Several games run side by side (`train_workers()`: half the cores but one, at most 6, each game
 searching with its share of them; `YGOE_TRAIN_WORKERS` sets it).
 
