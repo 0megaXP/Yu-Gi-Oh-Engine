@@ -101,9 +101,10 @@ jobs:
           # the decks in the repo when the site can't be read
           mkdir -p format meta
           # --include: archetypes Filippo wants learned anyway, each in place of the last usage pick
-          # (its best list of the last 26 weeks; Branded Despia from 9 Dec)
+          # (its best list since the current Forbidden & Limited List: the date read from Konami's page,
+          # else --banlist-default; Branded Despia from 9 Dec)
           if python3 tools/ml/meta.py --out-decks format --out-lists meta/lists.json --report meta/report.json \
-              --include "Branded Despia"; then
+              --include "Branded Despia" --banlist auto --banlist-default 2026-10-19; then
             echo "decks picked from YGOPRODeck's top cuts"
           else
             rm -f format/*.ydk meta/lists.json

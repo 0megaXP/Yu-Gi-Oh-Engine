@@ -3,7 +3,7 @@
 
 usage: meta.py --out-decks format/ --out-lists lists.json --report meta_report.json
                [--weeks 2] [--by-results 3] [--by-usage 5] [--include NAME ...] [--include-weeks 26]
-               [--cache pages.json]
+               [--banlist auto|YYYY-MM-DD] [--banlist-default YYYY-MM-DD] [--cache pages.json]
 
 Reads YGOPRODeck's "Tournament Meta Decks" (TCG top cuts: deck, tournament, placement, players,
 date, the lists) for the last --weeks weeks, and groups them by archetype (YGOPRODeck's deck
@@ -17,7 +17,9 @@ name, e.g. "Ars Magna Elfnote").
 The decks are the --by-results best archetypes by results, then the --by-usage most used of
 the others. --include names an archetype Filippo wants learned (YGOPRODeck's deck name, its words in any
 order, e.g. "Branded Despia" for their "Despia Branded"): its best list of the last --include-weeks weeks takes the place of the last
-usage pick (none found: the usual decks; its lists join the deck library too). Each is written as
+usage pick (none found: the usual decks; its lists join the deck library too). With --banlist,
+only its lists from the current TCG Forbidden & Limited List on count: "auto" reads the list's
+date from Konami's page (yugioh-card.com/en/limited/), else --banlist-default. Each is written as
 one .ydk: its best scoring list (the most recent on a tie). All
 the window's lists go to --out-lists, for the deck library the bots guess opponents from
 (decklib.py). With fewer than 3 archetypes found (no network, the site changed) it writes
@@ -111,6 +113,29 @@ def tcg(d):
     return not any(x in text for x in ("ocg", "master duel", "genesys", "goat", "edison", "speed duel", "rush"))
 
 
+BANLIST_URL = "https://www.yugioh-card.com/en/limited/"
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+          "november", "december"]
+
+
+def banlist_date(text):
+    """The date the current TCG list took effect, from Konami's page ("Effective from October 19, 2026")."""
+    m = re.search(r"effective from\s+([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})", text.lower())
+    if not m or m[1] not in MONTHS:
+        return None
+    return datetime.date(int(m[3]), MONTHS.index(m[1]) + 1, int(m[2]))
+
+
+def fetch_banlist_date():
+    try:
+        req = urllib.request.Request(BANLIST_URL, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return banlist_date(r.read().decode("utf-8", "replace"))
+    except Exception as e:  # network, site change
+        print(f"banlist page: {e}", file=sys.stderr)
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-decks", required=True)
@@ -121,12 +146,26 @@ def main():
     ap.add_argument("--by-usage", type=int, default=5)
     ap.add_argument("--include", action="append", default=[], help="an archetype to learn anyway (its best list)")
     ap.add_argument("--include-weeks", type=int, default=26)
+    ap.add_argument("--banlist", help="only lists of the current Forbidden & Limited List count for --include: "
+                                      "'auto' (Konami's page) or its date")
+    ap.add_argument("--banlist-default", help="the list's date when 'auto' can't read the page")
     ap.add_argument("--cache", help="read the pages from this file instead of the site (tests)")
     a = ap.parse_args()
     today = datetime.date.today()
     since = today - datetime.timedelta(weeks=a.weeks)
     # (an included archetype is looked for further back: the pages are read up to there)
     reach = today - datetime.timedelta(weeks=max(a.weeks, a.include_weeks if a.include else 0))
+    # an included archetype's lists: from the current Forbidden & Limited List on (Filippo, 9 Dec)
+    banlist = None
+    if a.banlist == "auto":
+        banlist = fetch_banlist_date()
+        if banlist is None and a.banlist_default:
+            banlist = datetime.date.fromisoformat(a.banlist_default)
+            print(f"banlist: Konami's page not read, using {banlist}", file=sys.stderr)
+    elif a.banlist:
+        banlist = datetime.date.fromisoformat(a.banlist)
+    if banlist:
+        print(f"banlist: the current Forbidden & Limited List took effect on {banlist}", file=sys.stderr)
     rows = []
     if a.cache:
         rows = json.load(open(a.cache))
@@ -159,6 +198,8 @@ def main():
             continue
         if day < since and norm(d.get("deck_name") or "") not in wanted:
             continue
+        if day < since and banlist and day < banlist:
+            continue  # (an included archetype's list from an earlier Forbidden & Limited List)
         main_deck = cards(d.get("main_deck"))
         if len(main_deck) < 40:
             continue
@@ -192,7 +233,8 @@ def main():
     for w in wanted:
         names = [k for k in set(by) | {l["archetype"] for l in older} if norm(k) == w]
         if not names:
-            print(f"--include {w!r}: no list in the last {a.include_weeks} weeks' top cuts", file=sys.stderr)
+            print(f"--include {w!r}: no list in the last {a.include_weeks} weeks' top cuts" +
+                  (f" since the Forbidden & Limited List of {banlist}" if banlist else ""), file=sys.stderr)
             continue
         k = names[0]
         if k in pick_r or k in pick_u:
@@ -220,7 +262,7 @@ def main():
     json.dump({"version": 1, "since": since.isoformat(), "lists": [
         {"name": f"{l['archetype']} ({l['player']}, {l['event']} {l['placement']})", "main": l["main"], "weight": 1}
         for l in lists]}, open(a.out_lists, "w"), separators=(",", ":"))
-    rep = {"since": since.isoformat(), "rows": len(rows), "lists": len(lists), "archetypes": len(by), "decks": chosen,
+    rep = {"since": since.isoformat(), "banlist": banlist.isoformat() if banlist else None, "rows": len(rows), "lists": len(lists), "archetypes": len(by), "decks": chosen,
            "by_results": [[k, round(sum(l["points"] for l in by[k]), 2)] for k in results[:8]],
            "by_usage": [[k, len(by[k])] for k in usage[:10]]}
     json.dump(rep, open(a.report, "w"), indent=1)

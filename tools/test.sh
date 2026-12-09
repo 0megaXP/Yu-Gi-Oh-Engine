@@ -138,7 +138,7 @@ def row(name, days, place, player):
             "tournamentDate": (t - datetime.timedelta(days=days)).isoformat(), "main_deck": json.dumps([1000 + i for i in range(40)]),
             "extra_deck": "[]", "side_deck": "[]", "deckNum": f"{name}-{player}-{days}"}
 rows = [row(n, 3 + k, "Top 8", f"p{i}{k}") for i, (n, c) in enumerate(zip("ABCDEFGHI", range(9, 0, -1))) for k in range(c)]
-rows += [row("Despia Branded", 60, "Winner", "Despia One"), row("Despia Branded", 90, "Top 4", "Despia Two")]  # (YGOPRODeck's order)
+rows += [row("Despia Branded", 60, "Top 4", "Despia One"), row("Despia Branded", 90, "Winner", "Despia Two")]  # (YGOPRODeck's order)
 json.dump(rows, open(sys.argv[1], "w"))
 PY
 python3 tools/ml/meta.py --out-decks "$OUT/meta1" --out-lists "$OUT/meta1.json" --report "$OUT/meta1r.json" --cache "$OUT/meta-cache.json" > /dev/null
@@ -150,12 +150,22 @@ o = sys.argv[1]
 d1 = sorted(os.listdir(o + "/meta1")); d2 = sorted(os.listdir(o + "/meta2"))
 assert len(d1) == 8 and len(d2) == 8, (d1, d2)
 assert any(x.startswith("h_") for x in d1) and not any(x.startswith("h_") for x in d2), (d1, d2)  # the last usage pick
-assert any(x.startswith("despia-branded_one_") for x in d2), d2  # its best list (the win), from before the 2 weeks
+assert any(x.startswith("despia-branded_two_") for x in d2), d2  # its best list (the win), from before the 2 weeks
 r = json.load(open(o + "/meta2r.json"))
 assert [d["why"] for d in r["decks"]].count("included") == 1, r["decks"]
 assert sum("Despia Branded" in x["name"] for x in json.load(open(o + "/meta2.json"))["lists"]) == 2
 print("  included:", [d["file"] for d in r["decks"] if d["why"] == "included"])
 PY
+# --banlist: only its lists from the current Forbidden & Limited List (here 75 days ago: the Top 4 of
+# 60 days ago counts, the win of 90 days ago doesn't); the date read from Konami's page's wording
+b=$(python3 -c "import datetime; print(datetime.date.today() - datetime.timedelta(days=75))")
+python3 tools/ml/meta.py --out-decks "$OUT/meta3" --out-lists "$OUT/meta3.json" --report "$OUT/meta3r.json" --cache "$OUT/meta-cache.json" \
+  --include "Branded Despia" --banlist "$b" > /dev/null 2>&1
+ls "$OUT/meta3" | grep -q "^despia-branded_one_"
+python3 -c "
+import sys; sys.path.insert(0, 'tools/ml'); import meta, datetime
+assert meta.banlist_date('<p>Effective from October 19, 2026</p>') == datetime.date(2026, 10, 19)
+assert meta.banlist_date('nothing here') is None"
 
 echo "== the opening book (book.h): the hands' keys, an entry built, the bot looking its hand up"
 build/ygoe-cli book-keys examples/decks/elfnote_koller_wien_2026-11.ydk --top 3 --samples 4000 > "$OUT/book-keys.txt" 2>/dev/null
