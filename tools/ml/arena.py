@@ -20,6 +20,10 @@ a candidate: the next runs test the same part again (not a new one) and its pair
            MAX_RUNS runs without a keep while behind or even, LONG_RUNS while ahead
   pending: otherwise (tested again next run; its pairs carry on when another part is kept)
 
+The opening book (part "book", --book-state) is measured the same way but never kept: the same bots
+with and without their books (ygoe-cli arena --books --vs-no-books). Its pairs add up in their own
+state file until it is decided ("helps" or "no gain"), then the measuring starts again.
+
 A part ahead after MAX_RUNS runs gets up to LONG_RUNS (7 Dec: the half-strength value network was
 rejected at 0.524 after 160 pairs; a gain that small needs about 300 pairs to show).
 """
@@ -71,6 +75,7 @@ def main():
     ap.add_argument("--pending")
     ap.add_argument("--out-pending")
     ap.add_argument("--run", default="")
+    ap.add_argument("--book-state", help="the book test's pairs so far (read and rewritten)")
     a = ap.parse_args()
     pending = {}
     if a.pending and os.path.exists(a.pending):
@@ -86,8 +91,23 @@ def main():
             by_part.setdefault(part, []).append(json.load(open(f)))
         except (OSError, ValueError):
             continue
+    book = by_part.pop("book", None)
     parts = {p: decide(rs, pending.get(p)) for p, rs in sorted(by_part.items())}
     kept = any(d["keep"] for d in parts.values())
+    if book is not None:
+        earlier = {}
+        if a.book_state and os.path.exists(a.book_state):
+            try:
+                earlier = json.load(open(a.book_state))
+            except ValueError:
+                earlier = {}
+        d = decide(book, earlier)
+        d["decision"] = {"keep": "helps", "reject": "no gain"}.get(d["decision"], d["decision"])
+        d["keep"] = False
+        if a.book_state:
+            json.dump({"pairs": d["_pairs"], "runs": d["runs"], "since": d["since"] or a.run}
+                      if d["decision"] == "pending" else {}, open(a.book_state, "w"))
+        parts["book"] = d
     state = {}
     for p, d in parts.items():
         if d["decision"] != "pending":

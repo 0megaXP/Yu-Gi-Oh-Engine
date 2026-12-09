@@ -624,6 +624,7 @@ bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t playe
 		if(lenient) {
 			// Pass windows the line does not answer (they appear or move when a response is dropped).
 			int guard = 0;
+			bool substituted = false;
 			while(!d.ended() && guard++ < 30) {
 				const Decision& dec = d.decision();
 				size_t p = pass_index(dec);
@@ -643,6 +644,15 @@ bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t playe
 						return false;
 					continue;
 				}
+				// The same kind of choice, the card it picked not there (a cost or material the hand
+				// doesn't have: the opening book's lines were built with filler, 10 Dec): another pick.
+				if(dec.type == s.type && dec.type != DecisionType::Idle && dec.type != DecisionType::Battle &&
+				   dec.type != DecisionType::Chain && dec.player == s.player && !dec.options.empty() && s.label != "__decline__") {
+					if(!take(0))
+						return false;
+					substituted = true;
+					break;
+				}
 				// A choice the line never met (an effect that now resolves): take the first answer.
 				if(dec.type != DecisionType::Idle && dec.type != DecisionType::Battle && !dec.options.empty() &&
 				   s.label != "__decline__") {
@@ -654,6 +664,8 @@ bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t playe
 			}
 			if(d.ended())
 				break;
+			if(substituted)
+				continue;
 			const Decision& dec = d.decision();
 			if(s.label == "__decline__") {
 				size_t p = dec.player == s.player ? pass_index(dec) : SIZE_MAX;
@@ -1651,6 +1663,21 @@ bool ends_turn(const Trajectory& t, uint8_t player) {
 		if(s.type == DecisionType::Idle || s.type == DecisionType::Chain || s.type == DecisionType::Battle ||
 		   s.type == DecisionType::EffectYesNo)
 			return step_is(s, OptKind::ToEnd, "Go to End Phase");
+	}
+	return false;
+}
+
+bool bounced_back(const Trajectory& t, uint8_t player) {
+	bool ended = false;
+	for(const auto& s : t.steps) {
+		if(s.player != player || s.minor)
+			continue;
+		if(s.kind == OptKind::ToEnd)
+			ended = true;
+		else if(ended && s.type == DecisionType::Idle &&
+		        (s.kind == OptKind::Summon || s.kind == OptKind::SpSummon || s.kind == OptKind::MSet || s.kind == OptKind::SSet ||
+		         s.kind == OptKind::Activate))
+			return true;
 	}
 	return false;
 }

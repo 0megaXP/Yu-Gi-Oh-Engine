@@ -21,7 +21,7 @@
 //     With --policy-out, the bots' searches are written as move-policy examples: every option's
 //     features and the share of the search's visits it got (`ygoe-cli policy-train` learns them).
 //
-//   ygoe-cli arena <a.ydk> [<b.ydk> ...] --games N --net new.json [--vs old.json|none]
+//   ygoe-cli arena <a.ydk> [<b.ydk> ...] --games N --net new.json [--vs old.json|none] [--books DIR [--vs-no-books]]
 //            [--policy new_policy.json] [--vs-policy old_policy.json|none] [--libraries DIR] ...
 //            [--params new.json] [--vs-params old.json|none]
 //            [--iterations 300] [--turns 14] [--seed S] [--out result.json]
@@ -680,6 +680,7 @@ int run_arena(const std::vector<std::string>& decks_paths, const CardDB& db, Scr
 	auto fresh_p = params_from(get("params", ""));
 	auto old_p = params_from(get("vs-params", ""));
 	const int games = std::stoi(get("games", "8"));
+	const bool vs_no_books = opt.count("vs-no-books") > 0;
 	PlayConfig pc;
 	pc.max_seconds = 900;  // a game the bots keep repeating something in is cut, not waited for
 	pc.iterations = std::stoi(get("iterations", "300"));
@@ -697,8 +698,13 @@ int run_arena(const std::vector<std::string>& decks_paths, const CardDB& db, Scr
 		const size_t ia = pair % decks.size();
 		const size_t ib = (pair / decks.size() + 1 + pair) % decks.size();
 		const bool new_first = gi % 2 == 0;
-		const Bot nb0{fresh, fresh_pol, dk.guides[ia], fresh_t, fresh_p, params_set}, ob0{old, old_pol, dk.guides[ia], old_t, old_p, params_set};
-		const Bot nb1{fresh, fresh_pol, dk.guides[ib], fresh_t, fresh_p, params_set}, ob1{old, old_pol, dk.guides[ib], old_t, old_p, params_set};
+		// --books DIR: both sides play their opening books; with --vs-no-books only the new bot does
+		// (the book's own test: the same bots with and without it)
+		auto book = [&](Bot b, size_t i, bool is_new) { return (is_new || !vs_no_books) && i < dk.books.size() ? with_book(b, dk.books[i]) : b; };
+		const Bot nb0 = book(Bot{fresh, fresh_pol, dk.guides[ia], fresh_t, fresh_p, params_set}, ia, true),
+		          ob0 = book(Bot{old, old_pol, dk.guides[ia], old_t, old_p, params_set}, ia, false);
+		const Bot nb1 = book(Bot{fresh, fresh_pol, dk.guides[ib], fresh_t, fresh_p, params_set}, ib, true),
+		          ob1 = book(Bot{old, old_pol, dk.guides[ib], old_t, old_p, params_set}, ib, false);
 		Game g = play_game(db, scripts, decks[ia], decks[ib], seed * 104729 + static_cast<uint64_t>(pair), pc, new_first ? nb0 : ob0,
 		              new_first ? ob1 : nb1, [](LiveDuel&) {});
 		const double r = new_first ? g.z0 : 1.0 - g.z0;

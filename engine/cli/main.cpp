@@ -462,6 +462,42 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 		if(book.entries.size() < before)
 			std::printf("%zu entries built with other filler dropped (built again)\n", before - book.entries.size());
 	}
+	// Lines that play one of the hand's filler cards from the hand (before 10 Dec they could: a fifth
+	// of the settled lines started by Normal Summoning a hand trap) are dropped; an entry whose best
+	// line did is built again.
+	{
+		size_t lines = 0, entries = 0;
+		std::vector<BookEntry> kept;
+		for(auto& e : book.entries) {
+			auto plays_filler = [&](const BookLine& l) {
+				Trajectory t;
+				t.steps = l.steps;
+				if(bounced_back(t, 0))
+					return true;  // (and a line that needs the opponent to answer its End Phase: bounced_back)
+				return std::any_of(l.steps.begin(), l.steps.end(), [&](const Step& st) {
+					return st.player == 0 && st.loc == LOCATION_HAND &&
+					       (st.kind == OptKind::Summon || st.kind == OptKind::MSet || st.kind == OptKind::SpSummon ||
+					        st.kind == OptKind::SSet || st.kind == OptKind::Activate) &&
+					       std::any_of(e.filler.begin(), e.filler.end(), [&](uint32_t f) {
+						       return db.script_id(st.code) == db.script_id(f) &&
+						              std::find(e.key.begin(), e.key.end(), f) == e.key.end();
+					       });
+				});
+			};
+			if(e.lines.empty() || plays_filler(e.lines.front())) {
+				++entries;
+				continue;
+			}
+			const size_t n = e.lines.size();
+			e.lines.erase(std::remove_if(e.lines.begin(), e.lines.end(), plays_filler), e.lines.end());
+			lines += n - e.lines.size();
+			kept.push_back(std::move(e));
+		}
+		book.entries = std::move(kept);
+		if(entries || lines)
+			std::printf("%zu entries whose best line plays a hand trap of the filler dropped (built again), %zu other lines of that kind\n",
+			            entries, lines);
+	}
 	auto names = [&](const std::vector<uint32_t>& k) {
 		std::string o;
 		for(uint32_t c : k)

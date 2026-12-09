@@ -385,6 +385,7 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 	}
 	sc.hand_known[1] = false;
 	sc.hand_size[1] = 5;
+	// (make_setup below: the filler stays in the hand, DuelSetup::keep_in_hand)
 	// their decks: the format's, by how often each is met
 	std::vector<Deck> theirs;
 	const auto lib = db.deck_library();
@@ -417,7 +418,20 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 	for(int i = 0; i < samples; ++i) {
 		Scenario s = sc;
 		s.decks[1] = theirs[static_cast<size_t>(i)];
-		roots.push_back({make_setup(s, static_cast<uint64_t>(i)), {}});
+		DuelSetup setup = make_setup(s, static_cast<uint64_t>(i));
+		DuelSetup::Keep keep;
+		keep.player = 0;
+		// (every code they go by: the script id, the official one, and the Deck's passcodes, alternate arts too)
+		for(uint32_t c : entry.filler)
+			if(std::find(entry.key.begin(), entry.key.end(), c) == entry.key.end()) {
+				keep.codes.push_back(c);
+				keep.codes.push_back(db.official_id(c));
+				for(uint32_t m : deck.main)
+					if(db.script_id(m) == db.script_id(c))
+						keep.codes.push_back(m);
+			}
+		setup.keep_in_hand.push_back(std::move(keep));
+		roots.push_back({std::move(setup), {}});
 	}
 	sc.decks[1] = theirs.front();
 	Evaluator eval(db, sc.decks[0], sc.decks[1]);
@@ -448,6 +462,8 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 		// (not a line that starts by throwing away a hand trap of its own: see list_openers; nor one that
 		// starts by answering the opponent)
 		auto wasted = [&](const Trajectory& t) {
+			if(bounced_back(t, 0))
+				return true;
 			for(const auto& st : t.steps) {
 				if(st.player != 0 || st.minor || step_pass(st))
 					continue;

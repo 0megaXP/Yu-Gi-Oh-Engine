@@ -69,6 +69,15 @@ struct DuelSetup {
 		std::vector<uint32_t> codes;
 	};
 	std::vector<Top> tops;
+	// Cards a player keeps in hand (codes): that player's options to play them from the hand (Summon,
+	// Set, Special Summon, activate) are left out. The opening book's lines use only the hand's engine
+	// cards (10 Dec: with the hand traps it was filled with playable, a fifth of its lines started
+	// by Normal Summoning one as a body, and failed in hands without it). Not saved with the setup.
+	struct Keep {
+		uint8_t player = 0;
+		std::vector<uint32_t> codes;
+	};
+	std::vector<Keep> keep_in_hand;
 };
 
 enum class DecisionType : uint8_t {
@@ -341,6 +350,7 @@ private:
 	void log_message(uint8_t type, const uint8_t* p, const uint8_t* end);
 	std::vector<uint32_t> declare_pool_;
 	std::array<std::vector<uint64_t>, 2> player_hints_;
+	std::vector<DuelSetup::Keep> keep_in_hand_;  // (DuelSetup::keep_in_hand)
 	int chain_depth_ = 0;
 	int chain_last_player_ = -1;
 	int chain_last_owner_ = -1;

@@ -177,6 +177,12 @@ grep -qE "^ +1  exact .*Elfnote" "$OUT/book-keys.txt"
 build/ygoe-cli book examples/decks/elfnote_koller_wien_2026-11.ydk --only "Elfnote Lucina" --per-key 8 --iterations 600 \
   --out "$OUT/book.json" 2>/dev/null | tail -2
 python3 -c "import json,sys; b=json.load(open(sys.argv[1])); e=b['entries']; assert len(e)==1 and e[0]['lines'] and e[0]['lines'][0]['steps'], e" "$OUT/book.json"
+# the lines play only the hand's engine cards: the hand traps it was filled with stay in the hand (10 Dec)
+python3 -c "
+import json,sys
+e=json.load(open(sys.argv[1]))['entries'][0]; fill=set(e['filler'])-set(e['key'])
+bad=[s['l'] for l in e['lines'] for s in l['steps'] if s.get('p')==0 and s.get('o')==2 and s.get('k') in (1,2,4,5,6) and s.get('c') in fill]
+assert not bad, bad" "$OUT/book.json"
 # seed 6: a hand with Lucina and two other engine cards: the entry for part of it is found (one build:
 # not settled, so the test asks for unsettled entries too)
 YGOE_BOOK_UNSETTLED=1 YGOE_BOT_DEBUG=1 timeout 300 build/ygoe-cli duel examples/decks/elfnote_koller_wien_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
@@ -191,6 +197,11 @@ lucina=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['entrie
 grep -vx "$lucina" examples/decks/elfnote_koller_wien_2026-11.ydk > "$OUT/no-lucina.ydk"
 build/ygoe-cli book-keys "$OUT/no-lucina.ydk" --top 0 --samples 4000 --book "$OUT/book.json" --carry 2>/dev/null | grep "carried over" | tee "$OUT/carry.txt"
 grep -q ": 0 of 1 entries" "$OUT/carry.txt"
+# the book's arena test is reported, never kept, and its pairs add up in their own state (arena.py)
+mkdir -p "$OUT/bookarena"
+for i in 1 2; do echo '{"score":0.6,"games":24,"pairs":[1,0.5,1,0.5,1,0.5,1,0.5,1,0.5,1,0.5]}' > "$OUT/bookarena/arena-book-$i.json"; done
+python3 tools/ml/arena.py "$OUT/bookarena" --book-state "$OUT/bookarena/state.json" > "$OUT/bookarena/out.json"
+python3 -c "import json,sys; j=json.load(open(sys.argv[1])); b=j['parts']['book']; assert b['decision']=='helps' and not j['keep'] and not b['keep'], j" "$OUT/bookarena/out.json"
 
 echo "== a stopped card script doesn't keep running the checks it calls (Tri-Brigade Revolt, a stuck self-play game of 7 Dec)"
 # the opponent answering Tri-Brigade Arms Mouser: Revolt's activation check tries every set of Beasts

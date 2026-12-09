@@ -271,6 +271,10 @@ double playout_weight(const Decision& d, const Option& o, uint8_t turn_player, i
 std::vector<std::string> describe(const Trajectory& t, uint8_t player, bool include_other = false,
                                   const std::string& other_prefix = "Opp: ");
 // The first non-trivial action `player` takes in a trajectory ("Pass" if none).
+// The player went to the End Phase, the other player answered in that window and play went back to
+// the Main Phase, where the player played on: a line that needs the opponent to waste a card (10 Dec:
+// Lucina's "Go to End Phase" line, Mulcharmy Fuwalos chained to the phase change). Not an opener.
+bool bounced_back(const Trajectory& t, uint8_t player);
 std::string first_action(const Trajectory& t, uint8_t player);
 // The player's first action in the line ends the turn (or the line has none).
 bool ends_turn(const Trajectory& t, uint8_t player);

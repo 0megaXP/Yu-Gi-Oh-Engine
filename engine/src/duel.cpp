@@ -316,6 +316,7 @@ bool Duel::start(const DuelSetup& setup, std::string* error) {
 	decision_ = {};
 	ended_ = false;
 	winner_ = -1;
+	keep_in_hand_ = setup.keep_in_hand;
 	player_hints_[0].clear();
 	player_hints_[1].clear();
 	chain_depth_ = 0;
@@ -1583,6 +1584,19 @@ void Duel::build_decision(uint8_t msg, const uint8_t* begin, const uint8_t* end)
 	}
 	default:
 		return;
+	}
+	for(const auto& k : keep_in_hand_) {
+		if(k.player != d.player || d.options.size() < 2)
+			continue;
+		auto kept = [&](const Option& o) {
+			return o.loc == LOCATION_HAND &&
+			       (o.kind == OptKind::Summon || o.kind == OptKind::MSet || o.kind == OptKind::SpSummon || o.kind == OptKind::SSet ||
+			        o.kind == OptKind::Activate) &&
+			       std::find(k.codes.begin(), k.codes.end(), o.code) != k.codes.end();
+		};
+		if(std::all_of(d.options.begin(), d.options.end(), kept))
+			continue;
+		d.options.erase(std::remove_if(d.options.begin(), d.options.end(), kept), d.options.end());
 	}
 	decision_ = std::move(d);
 }

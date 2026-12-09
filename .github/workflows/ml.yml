@@ -39,7 +39,8 @@ env:
   ITERATIONS: "200"          # search iterations of the self-play and arena bots
   STRONG_ITERATIONS: "800"   # the last two self-play shards play stronger (fewer, better games)
   TURNS: "12"
-  ARENA_SHARDS: "9"          # arena runners, 4 processes x 10 games each, shared out among the new parts
+  ARENA_SHARDS: "10"         # arena runners, 4 processes x 10 games each: the last tests the opening
+                             # book (the same bots with and without it), the others share out the new parts
 
 jobs:
   gate:
@@ -547,11 +548,15 @@ jobs:
           decks=$(ls format/*.ydk | sort -u)
           # each new part is tested alone: the current bots, with only that part replaced, against
           # the current bots (the runners are shared out among the parts in turn)
-          part=$(python3 -c "
+          if [ "${{ matrix.shard }}" = "$ARENA_SHARDS" ]; then
+            part=book
+          else
+            part=$(python3 -c "
           import json
           c = json.load(open('candidate/changed.json'))
           parts = [k for k in ('value_net', 'value_net_half', 'policy', 'nonengine_timing', 'eval_params') if c.get(k)]
           print(parts[(${{ matrix.shard }} - 1) % len(parts)] if parts else '')")
+          fi
           [ -z "$part" ] && exit 0
           cur() { [ -f "data/$1.json" ] && echo "data/$1.json" || echo none; }
           old_net=$(cur value_net); old_pol=$(cur policy); old_t=$(cur nonengine_timing); old_p=$(cur eval_params)
@@ -566,6 +571,19 @@ jobs:
           echo "testing the new $part"
           extra=""
           [ -f app/app-policy.json ] && extra="--phone-policy app/app-policy.json"
+          if [ "$part" = book ]; then
+            # the format decks' opening books (as self-play gets them): the new bots play theirs, the
+            # current bots none
+            mkdir -p books
+            GH_TOKEN=${{ github.token }} gh release download ml-data --pattern 'book-*.json.gz' --dir books 2>/dev/null || true
+            for f in books/book-*.json.gz; do
+              [ -f "$f" ] || continue
+              n=$(basename "$f" .json.gz); n=${n#book-}
+              gunzip -c "$f" > "books/$n.json" && rm -f "$f"
+            done
+            ls books/*.json > /dev/null 2>&1 || exit 0
+            extra="$extra --books books --vs-no-books"
+          fi
           mkdir -p arena
           export YGOE_STUCK_DIR=stuck
           # each process at most 150 minutes: a stuck game ends only its own process's games
@@ -677,8 +695,11 @@ jobs:
             gh api -H "Accept: application/octet-stream" "repos/${{ github.repository }}/releases/assets/$id" > "local-arena/$name" || rm -f "local-arena/$name"
           done < local-arena/ids.txt
           python3 tools/ml/local_arena.py collect local-arena candidate arena | tee -a "$GITHUB_STEP_SUMMARY" || true
+          # the opening book's test: its pairs so far (arena.py --book-state)
+          gh release download ml-data --pattern 'book-arena.json' --clobber 2>/dev/null || echo '{}' > book-arena.json
           python3 tools/ml/arena.py arena --pending candidate/pending.json --out-pending pending/state.json \
-            --run "${{ github.run_id }}" > arena.json
+            --book-state book-arena.json --run "${{ github.run_id }}" > arena.json
+          gh release upload ml-data book-arena.json --clobber || true
           # (counted: those files go; the ones uploaded since stay for the next run)
           while read -r id name; do
             [ -f "local-arena/$name" ] && gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$id" > /dev/null || true

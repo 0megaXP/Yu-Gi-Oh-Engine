@@ -217,6 +217,8 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 	const uint8_t opp = static_cast<uint8_t>(1 - me);
 	// a line whose first play is one of its own hand traps, answering nothing of theirs (see list_openers)
 	auto wasted_trap = [&](const Trajectory& t) {
+		if(bounced_back(t, me))
+			return true;
 		const Step* s = first_action_step(t, me);
 		// (a hand trap Set face-down is thrown away too)
 		// (nor a first play answering the opponent: the lines judged here have them pass)
