@@ -138,7 +138,7 @@ def row(name, days, place, player):
             "tournamentDate": (t - datetime.timedelta(days=days)).isoformat(), "main_deck": json.dumps([1000 + i for i in range(40)]),
             "extra_deck": "[]", "side_deck": "[]", "deckNum": f"{name}-{player}-{days}"}
 rows = [row(n, 3 + k, "Top 8", f"p{i}{k}") for i, (n, c) in enumerate(zip("ABCDEFGHI", range(9, 0, -1))) for k in range(c)]
-rows += [row("Branded Despia", 60, "Winner", "Despia One"), row("Branded Despia", 90, "Top 4", "Despia Two")]
+rows += [row("Despia Branded", 60, "Winner", "Despia One"), row("Despia Branded", 90, "Top 4", "Despia Two")]  # (YGOPRODeck's order)
 json.dump(rows, open(sys.argv[1], "w"))
 PY
 python3 tools/ml/meta.py --out-decks "$OUT/meta1" --out-lists "$OUT/meta1.json" --report "$OUT/meta1r.json" --cache "$OUT/meta-cache.json" > /dev/null
@@ -150,10 +150,10 @@ o = sys.argv[1]
 d1 = sorted(os.listdir(o + "/meta1")); d2 = sorted(os.listdir(o + "/meta2"))
 assert len(d1) == 8 and len(d2) == 8, (d1, d2)
 assert any(x.startswith("h_") for x in d1) and not any(x.startswith("h_") for x in d2), (d1, d2)  # the last usage pick
-assert any(x.startswith("branded-despia_one_") for x in d2), d2  # its best list (the win), from before the 2 weeks
+assert any(x.startswith("despia-branded_one_") for x in d2), d2  # its best list (the win), from before the 2 weeks
 r = json.load(open(o + "/meta2r.json"))
 assert [d["why"] for d in r["decks"]].count("included") == 1, r["decks"]
-assert sum("Branded Despia" in x["name"] for x in json.load(open(o + "/meta2.json"))["lists"]) == 2
+assert sum("Despia Branded" in x["name"] for x in json.load(open(o + "/meta2.json"))["lists"]) == 2
 print("  included:", [d["file"] for d in r["decks"] if d["why"] == "included"])
 PY
 

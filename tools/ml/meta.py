@@ -15,8 +15,8 @@ name, e.g. "Ars Magna Elfnote").
   usage:   how many top-cut lists the archetype had
 
 The decks are the --by-results best archetypes by results, then the --by-usage most used of
-the others. --include names an archetype Filippo wants learned (YGOPRODeck's deck name, e.g.
-"Branded Despia"): its best list of the last --include-weeks weeks takes the place of the last
+the others. --include names an archetype Filippo wants learned (YGOPRODeck's deck name, its words in any
+order, e.g. "Branded Despia" for their "Despia Branded"): its best list of the last --include-weeks weeks takes the place of the last
 usage pick (none found: the usual decks; its lists join the deck library too). Each is written as
 one .ydk: its best scoring list (the most recent on a tie). All
 the window's lists go to --out-lists, for the deck library the bots guess opponents from
@@ -148,14 +148,16 @@ def main():
             time.sleep(1.0)
     lists, seen = [], set()
     older = []  # lists of the included archetypes from before the window
-    wanted = [w.strip().lower() for w in a.include if w.strip()]
+    # (names match whatever the word order: YGOPRODeck calls Branded Despia "Despia Branded")
+    norm = lambda n: " ".join(sorted(str(n).lower().split()))
+    wanted = [norm(w) for w in a.include if w.strip()]
     for d in rows:
         if not tcg(d):
             continue
         day = when(d, today)
         if day is None or day < reach:
             continue
-        if day < since and str(d.get("deck_name") or "").strip().lower() not in wanted:
+        if day < since and norm(d.get("deck_name") or "") not in wanted:
             continue
         main_deck = cards(d.get("main_deck"))
         if len(main_deck) < 40:
@@ -188,7 +190,7 @@ def main():
     # the included archetypes (matched by name, any case), each in place of the last usage pick
     included = []
     for w in wanted:
-        names = [k for k in set(by) | {l["archetype"] for l in older} if k.lower() == w]
+        names = [k for k in set(by) | {l["archetype"] for l in older} if norm(k) == w]
         if not names:
             print(f"--include {w!r}: no list in the last {a.include_weeks} weeks' top cuts", file=sys.stderr)
             continue
