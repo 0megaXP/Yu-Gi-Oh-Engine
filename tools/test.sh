@@ -165,6 +165,8 @@ ls "$OUT/meta3" | grep -q "^despia-branded_one_"
 python3 -c "
 import sys; sys.path.insert(0, 'tools/ml'); import meta, datetime
 assert meta.banlist_date('<p>Effective from October 19, 2026</p>') == datetime.date(2026, 10, 19)
+assert meta.banlist_date('<p>Effective&nbsp;from <b>October</b> 19, 2026</p>') == datetime.date(2026, 10, 19)
+assert meta.banlist_date('<a href=\"/en/limited/list_2026-09-21/\">x</a><a href=\"/en/limited/list_2026-10-19/\">') == datetime.date(2026, 10, 19)
 assert meta.banlist_date('nothing here') is None"
 
 echo "== the opening book (book.h): the hands' keys, an entry built, the bot looking its hand up"
@@ -244,7 +246,9 @@ assert ex, "no examples"
 for e in ex:
     assert len(e["o"]) == len(e["p"]) == len(e["t"]) >= 2 and sum(e["t"]) == 1, e
     assert 0.2 - 1e-9 <= e["w"] <= 2.0 + 1e-9 and e["gap"] >= 0, e
-    assert (e["gap"] <= 0.02) == (abs(e["w"] - 2.0) < 1e-6), e
+    # (the gap is written with 4 decimals: one a hair over 0.02 reads 0.0200 with its weight just under 2)
+    if abs(e["gap"] - 0.02) > 1e-4:
+        assert (e["gap"] <= 0.02) == (abs(e["w"] - 2.0) < 1e-6), e
 print(len(ex), "examples")
 PY
 build/ygoe-cli policy-train "$OUT/human_ex.jsonl" "$OUT/human_ex.jsonl" --out "$OUT/human_policy.json" --report "$OUT/human_pol.json" > /dev/null

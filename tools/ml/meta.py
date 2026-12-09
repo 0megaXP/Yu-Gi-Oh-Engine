@@ -119,11 +119,17 @@ MONTHS = ["january", "february", "march", "april", "may", "june", "july", "augus
 
 
 def banlist_date(text):
-    """The date the current TCG list took effect, from Konami's page ("Effective from October 19, 2026")."""
-    m = re.search(r"effective from\s+([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})", text.lower())
-    if not m or m[1] not in MONTHS:
-        return None
-    return datetime.date(int(m[3]), MONTHS.index(m[1]) + 1, int(m[2]))
+    """The date the current TCG list took effect, from Konami's page: its wording ("Effective from
+    October 19, 2026", HTML tags and entities taken out), else the newest of its links to the
+    dated lists (".../limited/list_2026-10-19/")."""
+    plain = re.sub(r"&nbsp;|&#160;|\xa0", " ", re.sub(r"<[^>]+>", " ", text)).lower()
+    m = re.search(r"effective from\s+([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})", plain)
+    if m and m[1] in MONTHS:
+        return datetime.date(int(m[3]), MONTHS.index(m[1]) + 1, int(m[2]))
+    dates = [datetime.date.fromisoformat(x) for x in re.findall(r"limited/list_(\d{4}-\d{2}-\d{2})", text)]
+    today = datetime.date.today()
+    dates = [d for d in dates if d <= today]  # (a list announced for later isn't in effect yet)
+    return max(dates) if dates else None
 
 
 def fetch_banlist_date():
