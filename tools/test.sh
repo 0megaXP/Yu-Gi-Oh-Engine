@@ -217,6 +217,9 @@ grep -q "> P0 chain:" "$OUT/revolt.txt"
 # long, depend on them, and every Learn run changes them: it failed in CI after one did, 8 Dec)
 rm -rf "$OUT/fixdata" && cp -r data "$OUT/fixdata"
 rm -f "$OUT/fixdata/policy.json" "$OUT/fixdata/value_net.json" "$OUT"/fixdata/eval_params*.json "$OUT"/fixdata/nonengine_*.json
+# and a fixed deck library (9 Dec's): it steers which lines the search tries, the Learn runs change it,
+# and after theirs of 9 Dec the search no longer reached Revolt's check (0 stops; this one: 2 every run)
+cp examples/sim_stuck_revolt.deck_library.json "$OUT/fixdata/deck_library.json"
 # One search thread: with several, their timing changes which positions are tried (it failed in CI
 # once on a 4-core runner, 8 Dec); on one, the same positions every time (3-4 stops in 5 runs of 5).
 YGOE_THREADS=1 YGOE_SCRIPT_MS=10 YGOE_LOG=1 timeout 120 build/ygoe-cli simreplay examples/sim_stuck_revolt.json --at 79 --bot normal \
