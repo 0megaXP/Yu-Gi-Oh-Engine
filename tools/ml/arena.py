@@ -110,7 +110,9 @@ def main():
         parts["book"] = d
     state = {}
     for p, d in parts.items():
-        if d["decision"] != "pending":
+        # (the book has no candidate to keep: its pairs are in --book-state; listed here, the keep
+        # job copied candidate/book.json, which doesn't exist, and failed: 10 Dec)
+        if d["decision"] != "pending" or p == "book":
             continue
         # (a part kept changes the bots the others are measured against a little, much less than
         # one run's noise: their pairs carry on; restarting them every time the value network
@@ -120,7 +122,7 @@ def main():
         if p not in parts:  # its arena didn't run (a failed job): as it was
             state[p] = st
     for d in parts.values():
-        del d["_pairs"]
+        d.pop("_pairs", None)
     if a.out_pending:
         json.dump(state, open(a.out_pending, "w"))
     print(json.dumps({"parts": parts, "keep": kept, "pending": sorted(state)}))

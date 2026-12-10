@@ -204,6 +204,17 @@ mkdir -p "$OUT/bookarena"
 for i in 1 2; do echo '{"score":0.6,"games":24,"pairs":[1,0.5,1,0.5,1,0.5,1,0.5,1,0.5,1,0.5]}' > "$OUT/bookarena/arena-book-$i.json"; done
 python3 tools/ml/arena.py "$OUT/bookarena" --book-state "$OUT/bookarena/state.json" > "$OUT/bookarena/out.json"
 python3 -c "import json,sys; j=json.load(open(sys.argv[1])); b=j['parts']['book']; assert b['decision']=='helps' and not j['keep'] and not b['keep'], j" "$OUT/bookarena/out.json"
+# still undecided: not in the parts the keep job carries on (it copies their candidate files), its
+# pairs in its own state (10 Dec: listed, the keep job failed on candidate/book.json)
+for i in 1 2; do echo '{"score":0.5,"games":24,"pairs":[0.5,0.5,1,0,0.5,0.5,1,0,0.5,0.5,1,0]}' > "$OUT/bookarena/arena-book-$i.json"; done
+echo '{"score":0.5,"games":24,"pairs":[0.5,0.5,1,0,0.5,0.5,1,0,0.5,0.5,1,0]}' > "$OUT/bookarena/arena-policy-1.json"
+rm -f "$OUT/bookarena/state.json"
+python3 tools/ml/arena.py "$OUT/bookarena" --book-state "$OUT/bookarena/state.json" --out-pending "$OUT/bookarena/pending.json" > "$OUT/bookarena/out.json"
+python3 -c "
+import json,sys
+j=json.load(open(sys.argv[1])); p=json.load(open(sys.argv[2])); b=json.load(open(sys.argv[3]))
+assert j['parts']['book']['decision']=='pending' and 'book' not in j['pending'] and 'book' not in p and j['pending']==['policy'], j
+assert len(b['pairs'])==24, b" "$OUT/bookarena/out.json" "$OUT/bookarena/pending.json" "$OUT/bookarena/state.json"
 
 echo "== a stopped card script doesn't keep running the checks it calls (Tri-Brigade Revolt, a stuck self-play game of 7 Dec)"
 # the opponent answering Tri-Brigade Arms Mouser: Revolt's activation check tries every set of Beasts
