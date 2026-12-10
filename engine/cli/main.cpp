@@ -397,6 +397,18 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 			std::fprintf(stderr, "can't read %s: %s\n", a.get("book", "").c_str(), err.c_str());
 		book.deck = deck.name;
 	}
+	// An entry reduced to one build (its averages): it plays again once a build agrees with it.
+	auto one_build = [&](BookEntry& e) {
+		std::stable_sort(e.lines.begin(), e.lines.end(), [](const BookLine& x, const BookLine& y) { return x.mean_held() > y.mean_held(); });
+		for(size_t i = 0; i < e.lines.size(); ++i) {
+			BookLine& l = e.lines[i];
+			l.held_sum = l.mean_held();
+			l.clean_sum = l.mean_clean();
+			l.builds = 1;
+			l.wins = i == 0 ? 1 : 0;
+		}
+		e.builds = 1;
+	};
 	// --carry: the book is an older list's of the deck (a player's updated list, or another list of the
 	// archetype: 9 Dec, Elfnote's update reset its book from 40 settled entries of 48 to none). Its
 	// entries whose hand cards are all still in the deck, as many copies, are kept, with the lines that
@@ -434,69 +446,44 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 			              e.lines.end());
 			if(e.lines.empty())
 				continue;
-			std::stable_sort(e.lines.begin(), e.lines.end(), [](const BookLine& x, const BookLine& y) { return x.mean_held() > y.mean_held(); });
-			for(size_t i = 0; i < e.lines.size(); ++i) {
-				BookLine& l = e.lines[i];
-				l.held_sum = l.mean_held();
-				l.clean_sum = l.mean_clean();
-				l.builds = 1;
-				l.wins = i == 0 ? 1 : 0;
-			}
-			e.builds = 1;
-			e.filler.assign(hk.filler.begin(), hk.filler.begin() + std::min(hk.filler.size(), 5 - std::min<size_t>(5, e.key.size())));
+			one_build(e);
 			kept.push_back(std::move(e));
 		}
 		book.entries = std::move(kept);
 		std::printf("carried over from %s: %zu of %zu entries (each to be confirmed by a build)\n", a.get("book", "").c_str(),
 		            book.entries.size(), before);
 	}
-	// Entries built with filler that is no longer used (before 9 Dec: any non-engine card, so a body
-	// like Comic Cat could make the line) are built again.
-	{
-		const std::set<uint32_t> fill(hk.filler.begin(), hk.filler.end());
-		const size_t before = book.entries.size();
-		book.entries.erase(std::remove_if(book.entries.begin(), book.entries.end(), [&](const BookEntry& e) {
-			                   return std::any_of(e.filler.begin(), e.filler.end(), [&](uint32_t c) { return !fill.count(c); });
-		                   }),
-		                   book.entries.end());
-		if(book.entries.size() < before)
-			std::printf("%zu entries built with other filler dropped (built again)\n", before - book.entries.size());
-	}
-	// Lines that play one of the hand's filler cards from the hand (before 10 Dec they could: a fifth
-	// of the settled lines started by Normal Summoning a hand trap) are dropped; an entry whose best
-	// line did is built again.
+	// Lines that need the opponent to answer their End Phase (bounced_back), or Set a Spell and
+	// activate it later (set_then_activated: 10 Dec, Filippo) are dropped; an entry whose best line
+	// did is built again. A book from before version 2 (its fillers were the hand traps alone, and not
+	// played) has its entries reduced to one build each: they play again once a build agrees.
 	{
 		size_t lines = 0, entries = 0;
+		const bool upgrade = book.version < OpeningBook::VERSION && !book.entries.empty();
 		std::vector<BookEntry> kept;
 		for(auto& e : book.entries) {
-			auto plays_filler = [&](const BookLine& l) {
+			auto dropped = [&](const BookLine& l) {
 				Trajectory t;
 				t.steps = l.steps;
-				if(bounced_back(t, 0))
-					return true;  // (and a line that needs the opponent to answer its End Phase: bounced_back)
-				return std::any_of(l.steps.begin(), l.steps.end(), [&](const Step& st) {
-					return st.player == 0 && st.loc == LOCATION_HAND &&
-					       (st.kind == OptKind::Summon || st.kind == OptKind::MSet || st.kind == OptKind::SpSummon ||
-					        st.kind == OptKind::SSet || st.kind == OptKind::Activate) &&
-					       std::any_of(e.filler.begin(), e.filler.end(), [&](uint32_t f) {
-						       return db.script_id(st.code) == db.script_id(f) &&
-						              std::find(e.key.begin(), e.key.end(), f) == e.key.end();
-					       });
-				});
+				return bounced_back(t, 0) || set_then_activated(t, 0, db);
 			};
-			if(e.lines.empty() || plays_filler(e.lines.front())) {
+			if(e.lines.empty() || dropped(e.lines.front())) {
 				++entries;
 				continue;
 			}
 			const size_t n = e.lines.size();
-			e.lines.erase(std::remove_if(e.lines.begin(), e.lines.end(), plays_filler), e.lines.end());
+			e.lines.erase(std::remove_if(e.lines.begin(), e.lines.end(), dropped), e.lines.end());
 			lines += n - e.lines.size();
+			if(upgrade)
+				one_build(e);
 			kept.push_back(std::move(e));
 		}
 		book.entries = std::move(kept);
 		if(entries || lines)
-			std::printf("%zu entries whose best line plays a hand trap of the filler dropped (built again), %zu other lines of that kind\n",
-			            entries, lines);
+			std::printf("%zu entries whose best line is no longer played dropped (built again), %zu other lines of that kind\n", entries, lines);
+		if(upgrade)
+			std::printf("book version %d: its %zu entries reduced to one build each (to be confirmed)\n", book.version, book.entries.size());
+		book.version = OpeningBook::VERSION;
 	}
 	auto names = [&](const std::vector<uint32_t>& k) {
 		std::string o;
@@ -557,8 +544,15 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 	report("book before");
 	auto build = [&](const std::vector<uint32_t>& key) {
 		const bool had = book.exact(key) != nullptr;
-		auto e = build_book_entry(db, scripts, deck, key, hk.filler, cfg, per_key, build_seed + static_cast<uint64_t>(builds) * 7919u,
-		                          [](const std::string& m) { std::printf("%s\n", m.c_str()); std::fflush(stdout); });
+		// the filler: a draw from the deck's non-engine cards, its own for each build of each key
+		uint64_t kh = build_seed + static_cast<uint64_t>(builds) * 7919u;
+		for(uint32_t c : key)
+			kh = (kh ^ c) * 1099511628211ull;
+		if(const BookEntry* was = book.exact(key))
+			kh ^= static_cast<uint64_t>(was->builds) * 0x9e3779b97f4a7c15ull;
+		const auto filler = draw_filler(hk, 5 - std::min<size_t>(5, key.size()), kh);
+		auto e = build_book_entry(db, scripts, deck, key, filler, cfg, per_key, build_seed + static_cast<uint64_t>(builds) * 7919u,
+		                          [](const std::string& m) { std::printf("%s\n", m.c_str()); std::fflush(stdout); }, hk.hand_traps);
 		++builds;
 		e.built = built;
 		if(e.lines.empty())
@@ -588,14 +582,14 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 		if(!time_left() || keys_done >= max_keys)
 			break;
 		const BookEntry* e = book.exact(k);
-		if(e && (book_settled(*e) || e->builds >= 5) && !a.has("only"))
+		if(e && (book_settled(*e) || e->builds >= 8) && !a.has("only"))
 			continue;
 		++keys_done;
 		for(int n = 0; n < per_run && time_left(); ++n) {
 			if(!build(k))
 				break;
 			e = book.exact(k);
-			if(!a.has("only") && e && (book_settled(*e) || e->builds >= 5))
+			if(!a.has("only") && e && (book_settled(*e) || e->builds >= 8))
 				break;
 		}
 	}

@@ -30,6 +30,41 @@ double hand_trap_summon_factor(const Evaluator& ev, const Duel& d, const Decisio
 	return o.kind == OptKind::Summon ? 0.01 : 0.1;
 }
 
+double set_order_factor(const CardDB& db, const Decision& dec, const Option& o) {
+	if(dec.type != DecisionType::Idle || (o.kind != OptKind::SSet && o.kind != OptKind::MSet))
+		return 1.0;
+	double w = 1.0;
+	if(o.kind == OptKind::SSet) {
+		const CardInfo* c = db.get(o.code);
+		if(c && (c->type & TYPE_SPELL) && !(c->type & TYPE_QUICKPLAY) &&
+		   std::any_of(dec.options.begin(), dec.options.end(), [&](const Option& x) {
+			   return x.kind == OptKind::Activate && x.loc == LOCATION_HAND && x.code == o.code;
+		   }))
+			w *= 0.02;
+	}
+	if(std::any_of(dec.options.begin(), dec.options.end(), [](const Option& x) {
+		   return x.kind == OptKind::Summon || x.kind == OptKind::SpSummon || x.kind == OptKind::Activate;
+	   }))
+		w *= 0.3;
+	return w;
+}
+
+bool set_then_activated(const Trajectory& t, uint8_t player, const CardDB& db) {
+	std::vector<uint32_t> set;
+	for(const auto& s : t.steps) {
+		if(s.player != player || s.type != DecisionType::Idle)
+			continue;
+		if(s.kind == OptKind::SSet && s.loc == LOCATION_HAND) {
+			const CardInfo* c = db.get(s.code);
+			if(c && (c->type & TYPE_SPELL) && !(c->type & TYPE_QUICKPLAY))
+				set.push_back(db.script_id(s.code));
+		} else if(s.kind == OptKind::Activate && s.loc == LOCATION_SZONE &&
+		          std::find(set.begin(), set.end(), db.script_id(s.code)) != set.end())
+			return true;
+	}
+	return false;
+}
+
 Step make_step(const Decision& dec, const Option& o, bool answer) {
 	Step s;
 	s.player = dec.player;
@@ -620,7 +655,49 @@ bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t playe
 		out.steps.push_back(std::move(done));
 		return true;
 	};
+	// How well card b stands in for card a (10 Dec, Filippo: a body or a cost is about its stats, not the
+	// card): the same card, else the same kind (monster / Spell / Trap), and for a monster its Level,
+	// Attribute, Type and being a Tuner or not. 0: not a stand-in.
+	auto stand_in = [&](uint32_t a, uint32_t b) -> int {
+		if(!a || !b)
+			return 0;
+		if(db_.script_id(a) == db_.script_id(b))
+			return 100;
+		const CardInfo* x = db_.get(a);
+		const CardInfo* y = db_.get(b);
+		if(!x || !y)
+			return 0;
+		const uint32_t kinds = TYPE_MONSTER | TYPE_SPELL | TYPE_TRAP;
+		if((x->type & kinds) != (y->type & kinds))
+			return 0;
+		if(!(x->type & TYPE_MONSTER))
+			return 10;
+		if(x->lv() != y->lv())
+			return 0;
+		int m = 10;
+		m += ((x->type & TYPE_TUNER) == (y->type & TYPE_TUNER)) ? 8 : 0;
+		m += x->attribute == y->attribute ? 4 : 0;
+		m += x->race == y->race ? 4 : 0;
+		return m;
+	};
+	// the option of this decision that best stands in for the step (same kind of option), else none
+	auto stand_in_for = [&](const Decision& dec, const Step& s) -> size_t {
+		size_t best = SIZE_MAX;
+		int score = 0;
+		for(size_t o = 0; o < dec.options.size(); ++o) {
+			const Option& x = dec.options[o];
+			if(x.kind != s.kind || x.loc != s.loc)
+				continue;
+			const int m = stand_in(s.code, x.code);
+			if(m > score) {
+				score = m;
+				best = o;
+			}
+		}
+		return best;
+	};
 	for(const Step& s : t.steps) {
+		size_t sub_pick = SIZE_MAX;
 		if(lenient) {
 			// Pass windows the line does not answer (they appear or move when a response is dropped).
 			int guard = 0;
@@ -636,6 +713,13 @@ bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t playe
 							matches = true;
 					// a zone step meets any zone choice (which zones are free changes with the order)
 					matches = matches || s.minor || (s.type == DecisionType::Place && dec.type == DecisionType::Place);
+					// a card the hand doesn't have, Summoned, Set or activated from it: one that stands in
+					if(!matches && dec.type == DecisionType::Idle && s.type == DecisionType::Idle && s.loc == LOCATION_HAND &&
+					   (s.kind == OptKind::Summon || s.kind == OptKind::MSet || s.kind == OptKind::SpSummon ||
+					    s.kind == OptKind::SSet)) {
+						sub_pick = stand_in_for(dec, s);
+						matches = sub_pick != SIZE_MAX;
+					}
 				}
 				if(matches)
 					break;
@@ -648,7 +732,15 @@ bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t playe
 				// doesn't have: the opening book's lines were built with filler, 10 Dec): another pick.
 				if(dec.type == s.type && dec.type != DecisionType::Idle && dec.type != DecisionType::Battle &&
 				   dec.type != DecisionType::Chain && dec.player == s.player && !dec.options.empty() && s.label != "__decline__") {
-					if(!take(0))
+					// the card that best stands in for the one picked (stand_in), else the first
+					size_t pick = 0;
+					int score = 0;
+					for(size_t o = 0; o < dec.options.size(); ++o)
+						if(int m = stand_in(s.code, dec.options[o].code); m > score) {
+							score = m;
+							pick = o;
+						}
+					if(!take(pick))
 						return false;
 					substituted = true;
 					break;
@@ -689,6 +781,8 @@ bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t playe
 				pick = o;
 				break;
 			}
+		if(pick == SIZE_MAX && sub_pick < dec.options.size())
+			pick = sub_pick;
 		// that zone is taken now: the default one (keeps cards apart in their columns)
 		if(pick == SIZE_MAX && (s.minor || (lenient && s.type == DecisionType::Place && dec.type == DecisionType::Place)))
 			pick = 0;
@@ -834,6 +928,7 @@ SearchOutput Searcher::run(const std::vector<RootState>& roots, uint8_t me, cons
 			// the other player's last, GY effects kept out of the banishment
 			w *= selection_factor(db_, dd, o);
 			w *= hand_trap_summon_factor(eval_, duel, dd, o);  // (a face-up 0 ATK body: no likelier than a Set one)
+			w *= set_order_factor(db_, dd, o);  // (Sets: set_order_factor)
 			// The other player answering an open window (a phase change, nothing on the chain)
 			// mostly throws a card away; a random opponent doing it often makes passing the turn
 			// look good ("they'll waste their hand trap and I continue").
@@ -1188,6 +1283,7 @@ double Searcher::option_weight(const Duel& duel, const Decision& dd, const Optio
 		w *= cfg.priorities->factor(dd, o, dd.player == duel.turn_player());
 	w *= selection_factor(db_, dd, o);
 	w *= hand_trap_summon_factor(eval_, duel, dd, o);  // (a face-up 0 ATK body: no likelier than a Set one)
+	w *= set_order_factor(db_, dd, o);  // (Sets: set_order_factor)
 	if(o.kind == OptKind::ToBattle && !has_attacker(duel.board(), dd.player))
 		w *= 0.01;
 	if(dd.options.size() > 1 && duel.wasted_activation(o))
@@ -1373,6 +1469,7 @@ bool Searcher::improve_line(const RootState& root, Trajectory& t, uint8_t me, co
 			w *= cfg.priorities->factor(dd, o, dd.player == duel.turn_player());
 		w *= selection_factor(db_, dd, o);
 		w *= hand_trap_summon_factor(eval_, duel, dd, o);  // (a face-up 0 ATK body: no likelier than a Set one)
+		w *= set_order_factor(db_, dd, o);  // (Sets: set_order_factor)
 		if(o.kind == OptKind::ToBattle && !has_attacker(duel.board(), dd.player))
 			w *= 0.01;
 		return w;

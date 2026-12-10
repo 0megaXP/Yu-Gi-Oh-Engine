@@ -66,6 +66,10 @@ struct BookEntry {
 class OpeningBook {
 public:
 	std::string deck;  // the deck it was built for (name)
+	// 2 (10 Dec): fillers drawn from all the deck's non-engine cards, and playable; entries of a book
+	// before it are reduced to one build each (ygoe-cli book), to be confirmed under the new rules.
+	static constexpr int VERSION = 2;
+	int version = VERSION;
 	std::vector<BookEntry> entries;
 	bool parse(const CardDB& db, const std::string& json_text, std::string* err = nullptr);
 	std::string to_json(const CardDB& db) const;
@@ -111,6 +115,10 @@ struct HandKeys {
 	// is filled with. Hand traps only: a body the line could start from (Comic Cat in Toon, Gallant
 	// Bandit in Elfnote) would make the entry its line, not the key's (9 Dec).
 	std::vector<uint32_t> filler;
+	// The deck's non-engine cards, a script id per copy, and which of them are hand traps: each build of
+	// an entry fills its hand with a draw from them (draw_filler; 10 Dec, Filippo: the hand traps alone
+	// left Angelechy Problem nothing to discard, Dominus traps are what it discards).
+	std::vector<uint32_t> nonengine, hand_traps;
 	// Share of the sampled hands with an exact entry, and with an exact or subset entry, in `book`.
 	std::pair<double, double> coverage(const OpeningBook& book) const;
 	std::vector<std::vector<uint32_t>> sampled;  // each sampled hand's key (for coverage)
@@ -120,8 +128,14 @@ HandKeys opening_keys(const CardDB& db, const Evaluator& ev, const Deck& deck, i
 // Builds the entry for `key` going first with `deck`: a hand of the key's cards filled with
 // `filler`, the opponent's hidden hand drawn from the format's decks (the deck library, by how often
 // each is met), the first plays found and judged against their hand traps for up to `seconds`.
+// n of the deck's non-engine cards, drawn as a hand would draw them (seeded: each build its own).
+std::vector<uint32_t> draw_filler(const HandKeys& hk, size_t n, uint64_t seed);
+
+// One build of the entry for a key. The hand is the key plus `filler`; the filler can be played (a body,
+// a cost), but its hand traps aren't activated (`hand_traps`: going first they answer nothing).
 BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& deck, const std::vector<uint32_t>& key,
                            const std::vector<uint32_t>& filler, const SearchConfig& base, double seconds, uint64_t seed,
-                           const std::function<void(const std::string&)>& log = {});
+                           const std::function<void(const std::string&)>& log = {},
+                           const std::vector<uint32_t>& hand_traps = {});
 
 }  // namespace ygoe

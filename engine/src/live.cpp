@@ -1065,23 +1065,14 @@ int LiveDuel::choose(BotLevel level) {
 			const BookLine& bl = e->lines[li];
 			// An entry for part of the hand that ends the turn at once says nothing about the rest of
 			// the hand (10 Dec: passing with Junoldo and Fortuna, from Fortuna's entry): the search decides.
-			// A line that plays a hand trap of the entry's filler from the hand, or needs the opponent to
-			// answer its End Phase (books built before 10 Dec: the book job drops them, ygoe-cli book).
+			// A line that needs the opponent to answer its End Phase, or Sets a Spell and activates it later
+			// (books built before 10 Dec: the book job drops them, ygoe-cli book).
 			{
 				Trajectory bt;
 				bt.steps = bl.steps;
-				const bool filler = std::any_of(bl.steps.begin(), bl.steps.end(), [&](const Step& st) {
-					return st.player == 0 && st.loc == LOCATION_HAND &&
-					       (st.kind == OptKind::Summon || st.kind == OptKind::MSet || st.kind == OptKind::SpSummon ||
-					        st.kind == OptKind::SSet || st.kind == OptKind::Activate) &&
-					       std::any_of(e->filler.begin(), e->filler.end(), [&](uint32_t f) {
-						       return db_.script_id(st.code) == db_.script_id(f) &&
-						              std::find(e->key.begin(), e->key.end(), f) == e->key.end();
-					       });
-				});
-				if(filler || bounced_back(bt, 0)) {
+				if(bounced_back(bt, 0) || set_then_activated(bt, 0, db_)) {
 					if(bdbg)
-						std::fprintf(stderr, "   opening book: line %zu plays a hand trap or needs the opponent to answer, skipped\n", li + 1);
+						std::fprintf(stderr, "   opening book: line %zu is no longer played, skipped\n", li + 1);
 					continue;
 				}
 			}

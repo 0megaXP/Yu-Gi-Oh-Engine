@@ -76,6 +76,7 @@ struct DuelSetup {
 	struct Keep {
 		uint8_t player = 0;
 		std::vector<uint32_t> codes;
+		bool activate_only = false;  // only their activations are left out (10 Dec: the book's hand traps)
 	};
 	std::vector<Keep> keep_in_hand;
 };

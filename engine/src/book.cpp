@@ -91,6 +91,7 @@ bool OpeningBook::parse(const CardDB& db, const std::string& text, std::string* 
 	if(!v.is_object())
 		return false;
 	deck = v["deck"].str();
+	version = static_cast<int>(v["v"].integer(1));
 	entries.clear();
 	for(const auto& e : v["entries"].items()) {
 		BookEntry be;
@@ -133,7 +134,7 @@ bool OpeningBook::parse(const CardDB& db, const std::string& text, std::string* 
 std::string OpeningBook::to_json(const CardDB& db) const {
 	std::ostringstream o;
 	o.imbue(std::locale::classic());
-	o << "{\"deck\":" << json::quote(deck) << ",\"entries\":[";
+	o << "{\"deck\":" << json::quote(deck) << ",\"v\":" << version << ",\"entries\":[";
 	for(size_t i = 0; i < entries.size(); ++i) {
 		const BookEntry& e = entries[i];
 		o << (i ? ",\n" : "\n") << "{\"key\":" << ids_json(db, e.key) << ",\"filler\":" << ids_json(db, e.filler) << ",\"day\":" << e.day << ",\"builds\":" << e.builds << ",\"settled\":" << (book_settled(e) ? 1 : 0)
@@ -187,7 +188,11 @@ bool book_settled(const BookEntry& e) {
 	if(e.lines.empty() || e.builds < 2)
 		return false;
 	const BookLine& top = e.lines.front();
-	if(e.builds >= 5 || top.wins >= 3)
+	if(top.wins >= 3)
+		return true;
+	// After 5 builds, the best on average, if it was found in half of them at least (10 Dec: Angelechy
+	// Problem + Strategy Score settled on a pass found in 1 build of 5); after 8, the best anyway.
+	if(e.builds >= 8 || (e.builds >= 5 && top.builds * 2 >= e.builds))
 		return true;
 	if(top.builds < 2)
 		return false;
@@ -243,8 +248,13 @@ void OpeningBook::add_build(BookEntry b) {
 			it->hits = std::move(nl.hits);
 		}
 	}
-	std::stable_sort(e->lines.begin(), e->lines.end(), [](const BookLine& x, const BookLine& y) {
-		// (a first play judged once doesn't outrank one judged more often by luck alone)
+	const int n = e->builds;
+	std::stable_sort(e->lines.begin(), e->lines.end(), [n](const BookLine& x, const BookLine& y) {
+		// (a first play judged once doesn't outrank one judged more often by luck alone; from 3 builds,
+		// one found in fewer than half of them comes after those found in more)
+		const bool fx = n < 3 || x.builds * 2 >= n, fy = n < 3 || y.builds * 2 >= n;
+		if(fx != fy)
+			return fx;
 		const double px = x.mean_held() - (x.builds < 2 ? 0.03 : 0), py = y.mean_held() - (y.builds < 2 ? 0.03 : 0);
 		return px > py;
 	});
@@ -358,12 +368,30 @@ HandKeys opening_keys(const CardDB& db, const Evaluator& ev, const Deck& deck, i
 		for(const auto& [n, c] : by)
 			if(-n >= round)
 				hk.filler.push_back(c);
+	for(uint32_t c : deck.main)
+		if(!ev.role(0, c).engine) {
+			hk.nonengine.push_back(db.script_id(c));
+			if(ev.role(0, c).hand_trap &&
+			   std::find(hk.hand_traps.begin(), hk.hand_traps.end(), db.script_id(c)) == hk.hand_traps.end())
+				hk.hand_traps.push_back(db.script_id(c));
+		}
 	return hk;
+}
+
+std::vector<uint32_t> draw_filler(const HandKeys& hk, size_t n, uint64_t seed) {
+	std::vector<uint32_t> pool = hk.nonengine;
+	if(pool.empty())
+		pool = hk.filler;
+	std::mt19937_64 rng(seed);
+	std::shuffle(pool.begin(), pool.end(), rng);
+	if(pool.size() > n)
+		pool.resize(n);
+	return pool;
 }
 
 BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& deck, const std::vector<uint32_t>& key,
                            const std::vector<uint32_t>& filler, const SearchConfig& base, double seconds, uint64_t seed,
-                           const std::function<void(const std::string&)>& log) {
+                           const std::function<void(const std::string&)>& log, const std::vector<uint32_t>& hand_traps) {
 	BookEntry entry;
 	entry.key = key;
 	std::sort(entry.key.begin(), entry.key.end());
@@ -385,7 +413,7 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 	}
 	sc.hand_known[1] = false;
 	sc.hand_size[1] = 5;
-	// (make_setup below: the filler stays in the hand, DuelSetup::keep_in_hand)
+	// (make_setup below: the filler's hand traps aren't activated, DuelSetup::keep_in_hand)
 	// their decks: the format's, by how often each is met
 	std::vector<Deck> theirs;
 	const auto lib = db.deck_library();
@@ -421,9 +449,11 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 		DuelSetup setup = make_setup(s, static_cast<uint64_t>(i));
 		DuelSetup::Keep keep;
 		keep.player = 0;
+		keep.activate_only = true;
 		// (every code they go by: the script id, the official one, and the Deck's passcodes, alternate arts too)
 		for(uint32_t c : entry.filler)
-			if(std::find(entry.key.begin(), entry.key.end(), c) == entry.key.end()) {
+			if(std::find(entry.key.begin(), entry.key.end(), c) == entry.key.end() &&
+			   std::find(hand_traps.begin(), hand_traps.end(), db.script_id(c)) != hand_traps.end()) {
 				keep.codes.push_back(c);
 				keep.codes.push_back(db.official_id(c));
 				for(uint32_t m : deck.main)
@@ -462,7 +492,7 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 		// (not a line that starts by throwing away a hand trap of its own: see list_openers; nor one that
 		// starts by answering the opponent)
 		auto wasted = [&](const Trajectory& t) {
-			if(bounced_back(t, 0))
+			if(bounced_back(t, 0) || set_then_activated(t, 0, db))
 				return true;
 			for(const auto& st : t.steps) {
 				if(st.player != 0 || st.minor || step_pass(st))

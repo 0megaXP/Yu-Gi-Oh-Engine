@@ -194,6 +194,9 @@ bool Searcher::plan_opener(const RootState& root, Trajectory& line, size_t keep,
 		Trajectory t = std::move(starts[i]);
 		const bool puzzle = i == 0 && !arrangements.empty();
 		improve_line(root, t, me, cfg, share, puzzle ? &arrangements : nullptr, puzzle ? share * 0.3 : 0, keep);
+		// Sets after the other plays, when the line plays the same (10 Dec, Filippo: a Set before Pot of
+		// Desires or a search commits a zone and a card before seeing what they bring)
+		defer_sets(root, t, me, cfg.horizon_turns);
 		if(t.steps.size() > keep && (!have || t.reward > best.reward)) {
 			best = std::move(t);
 			have = true;
@@ -217,7 +220,7 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 	const uint8_t opp = static_cast<uint8_t>(1 - me);
 	// a line whose first play is one of its own hand traps, answering nothing of theirs (see list_openers)
 	auto wasted_trap = [&](const Trajectory& t) {
-		if(bounced_back(t, me))
+		if(bounced_back(t, me) || set_then_activated(t, me, db_))
 			return true;
 		const Step* s = first_action_step(t, me);
 		// (a hand trap Set face-down is thrown away too)

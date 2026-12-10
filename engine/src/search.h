@@ -274,6 +274,14 @@ std::vector<std::string> describe(const Trajectory& t, uint8_t player, bool incl
 // The player went to the End Phase, the other player answered in that window and play went back to
 // the Main Phase, where the player played on: a line that needs the opponent to waste a card (10 Dec:
 // Lucina's "Go to End Phase" line, Mulcharmy Fuwalos chained to the phase change). Not an opener.
+// Sets (10 Dec, Filippo): a Spell the player could activate from the hand now is seldom Set to be
+// activated later (a Set card can be destroyed first; Quick-Plays, which can't be activated the turn
+// they are Set, are left alone), and Sets come after the other plays (a draw or a search changes what
+// is worth Setting and which zones are free): the playout prior's factor for an option.
+double set_order_factor(const CardDB& db, const Decision& dec, const Option& o);
+// A Spell (not a Quick-Play) Set from the hand and activated later in the line: activating it from
+// the hand does the same without the risk.
+bool set_then_activated(const Trajectory& t, uint8_t player, const CardDB& db);
 bool bounced_back(const Trajectory& t, uint8_t player);
 std::string first_action(const Trajectory& t, uint8_t player);
 // The player's first action in the line ends the turn (or the line has none).

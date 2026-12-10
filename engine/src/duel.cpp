@@ -1590,8 +1590,9 @@ void Duel::build_decision(uint8_t msg, const uint8_t* begin, const uint8_t* end)
 			continue;
 		auto kept = [&](const Option& o) {
 			return o.loc == LOCATION_HAND &&
-			       (o.kind == OptKind::Summon || o.kind == OptKind::MSet || o.kind == OptKind::SpSummon || o.kind == OptKind::SSet ||
-			        o.kind == OptKind::Activate) &&
+			       (o.kind == OptKind::Activate ||
+			        (!k.activate_only && (o.kind == OptKind::Summon || o.kind == OptKind::MSet || o.kind == OptKind::SpSummon ||
+			                              o.kind == OptKind::SSet))) &&
 			       std::find(k.codes.begin(), k.codes.end(), o.code) != k.codes.end();
 		};
 		if(std::all_of(d.options.begin(), d.options.end(), kept))
