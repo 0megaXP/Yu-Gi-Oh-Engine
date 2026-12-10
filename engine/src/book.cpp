@@ -506,9 +506,19 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 			}
 			return false;
 		};
+		// (a line opened by a Set only when none opens otherwise: Sets after the plays)
+		auto set_first = [](const Trajectory& t) {
+			for(const auto& st : t.steps)
+				if(st.player == 0 && st.type == DecisionType::Idle && !st.minor && !step_pass(st))
+					return st.kind == OptKind::SSet || st.kind == OptKind::MSet;
+			return false;
+		};
+		const bool other = std::any_of(seeds.begin(), seeds.end(), [&](const Trajectory& t) {
+			return first_action(t, 0) != "Pass" && !wasted(t) && !set_first(t);
+		});
 		Trajectory best;
 		for(const auto& t : seeds)
-			if(first_action(t, 0) != "Pass" && !wasted(t) && (best.steps.empty() || t.reward > best.reward))
+			if(first_action(t, 0) != "Pass" && !wasted(t) && !(other && set_first(t)) && (best.steps.empty() || t.reward > best.reward))
 				best = t;
 		if(!starts.empty() || !best.steps.empty()) {
 			Trajectory line = best.steps.empty() ? starts.front().prefix : best;
@@ -535,6 +545,10 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 		bl.clean = oc.clean;
 		bl.held = oc.held;
 		bl.steps = oc.line.steps;
+		if(oc.hits.empty())  // (check_openers keeps only `me`'s moves and passes: the single line too)
+			bl.steps.erase(std::remove_if(bl.steps.begin(), bl.steps.end(),
+			                              [](const Step& st) { return st.player != 0 && !is_pass_label(st.label); }),
+			               bl.steps.end());
 		for(const auto& h : oc.hits) {
 			BookHit bh;
 			bh.code = h.code;

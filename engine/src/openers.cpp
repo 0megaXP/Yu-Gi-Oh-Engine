@@ -322,6 +322,16 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 		cands.push_back(open[i]);
 	for(size_t i = cap / 2 + 1; i < seeded.size() && cands.size() < cap; ++i)
 		cands.push_back(seeded[i]);
+	// A Set opens the turn only when nothing else can (10 Dec, Filippo: Sets after the plays; a line
+	// opened by a Set kept it first, as the opener, where defer_sets couldn't move it).
+	{
+		auto set_first = [&](const Cand& c) {
+			const Step* st = first_action_step(c.line, me);
+			return st && (st->kind == OptKind::SSet || st->kind == OptKind::MSet);
+		};
+		if(std::any_of(cands.begin(), cands.end(), [&](const Cand& c) { return !set_first(c); }))
+			cands.erase(std::remove_if(cands.begin(), cands.end(), set_first), cands.end());
+	}
 	if(cands.size() < 2) {
 		if(dbg)
 			std::fprintf(stderr, "openers: only %zu way(s) to start the turn\n", cands.size());
@@ -593,13 +603,80 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 	}
 
 	// 5. The scores.
+	// 5. Each line's clean end: followed on several samples with the opponent passing (as the hand traps
+	// are checked), not the planned line's own end, where the opponent may have thrown cards away in
+	// `me`'s turn (10 Dec: Angelechy's pass scored 0.89 from Unchained Ogre Shara destroying their own
+	// card and a wasted Fuwalos in its End Phase; with them passing, 0.45-0.56).
+	std::vector<double> clean_sum(cands.size(), 0.0);
+	std::vector<int> clean_n(cands.size(), 0);
+	const size_t clean_roots = std::min<size_t>(roots.size(), 6);
+	for(size_t c = 0; c < cands.size() && !stopped(); ++c) {
+		const Trajectory& line = cands[c].line;
+		if(line.steps.size() <= cands[c].keep)
+			continue;
+		for(size_t r = 0; r < clean_roots; ++r) {
+			Duel d(db_, scripts_);
+			d.set_declare_pool(pool_);
+			if(!d.replay(roots[r].setup, roots[r].history))
+				continue;
+			std::mt19937_64 rng(0xC1EA0ull + c * 31 + r);
+			size_t at = 0;
+			int steps = 0, mine = 0;
+			bool broke = false;
+			while(!d.ended() && d.turn() <= last_turn && steps++ < cfg.max_rollout_steps) {
+				const Decision dec = d.decision();
+				if(dec.options.empty())
+					break;
+				size_t pick = SIZE_MAX;
+				if(dec.player == me) {
+					for(size_t k = 0; k < 6 && at + k < line.steps.size() && pick == SIZE_MAX; ++k) {
+						const Step& st = line.steps[at + k];
+						if(st.player != me)
+							continue;
+						for(size_t o = 0; o < dec.options.size(); ++o)
+							if(dec.options[o].label == st.label) {
+								pick = o;
+								at += k + 1;
+								break;
+							}
+					}
+					if(pick == SIZE_MAX) {
+						if(dec.minor || dec.options.size() == 1) {
+							pick = 0;
+						} else {
+							std::vector<double> w(dec.options.size());
+							for(size_t i = 0; i < w.size(); ++i)
+								w[i] = option_weight(d, dec, dec.options[i], me, cfg, mine);
+							double sum = 0;
+							for(double x : w)
+								sum += x;
+							pick = sum > 0 ? std::discrete_distribution<size_t>(w.begin(), w.end())(rng) : 0;
+						}
+					}
+					++mine;
+				} else {
+					pick = (dec.minor || dec.options.size() == 1) ? 0 : pass_index(dec);
+					if(pick == SIZE_MAX)
+						pick = 0;
+				}
+				if(!d.respond(dec.options[pick].response)) {
+					broke = true;
+					break;
+				}
+			}
+			if(broke)
+				continue;
+			clean_sum[c] += score_end(d);
+			++clean_n[c];
+		}
+	}
 	for(size_t c = 0; c < cands.size(); ++c) {
 		if(cands[c].line.steps.size() <= cands[c].keep)
 			continue;
 		OpenerCheck oc;
 		oc.label = cands[c].label;
 		oc.line = cands[c].line;
-		oc.clean = oc.line.reward;
+		oc.clean = clean_n[c] > 0 ? clean_sum[c] / clean_n[c] : oc.line.reward;
 		oc.held = oc.clean;
 		for(const auto& [sid, ch] : chance) {
 			HandTrapHit hit;
@@ -616,6 +693,25 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 					}
 			oc.held -= ch * hit.damage;
 			oc.hits.push_back(std::move(hit));
+		}
+		// The line keeps `me`'s moves and the other player's passes only: their plays in it were one
+		// sample's, and a replay elsewhere can't meet them.
+		{
+			std::vector<size_t> kept_before(oc.line.steps.size() + 1, 0);
+			std::vector<Step> mine;
+			for(size_t i = 0; i < oc.line.steps.size(); ++i) {
+				kept_before[i] = mine.size();
+				const Step& st = oc.line.steps[i];
+				if(st.player == me || is_pass_label(st.label))
+					mine.push_back(st);
+			}
+			kept_before[oc.line.steps.size()] = mine.size();
+			if(mine.size() != oc.line.steps.size()) {
+				for(auto& h : oc.hits)
+					h.at = kept_before[std::min(h.at, oc.line.steps.size())];
+				oc.line.steps = std::move(mine);
+				oc.line.responses.clear();
+			}
 		}
 		result.push_back(std::move(oc));
 	}

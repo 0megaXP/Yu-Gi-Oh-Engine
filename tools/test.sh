@@ -180,15 +180,19 @@ grep -qE "^ +1  exact .*Elfnote" "$OUT/book-keys.txt"
 build/ygoe-cli book examples/decks/elfnote_koller_wien_2026-11.ydk --only "Elfnote Lucina" --per-key 8 --iterations 600 \
   --build-seed 1 --out "$OUT/book.json" 2>/dev/null | tail -2
 python3 -c "import json,sys; b=json.load(open(sys.argv[1])); e=b['entries']; assert len(e)==1 and e[0]['lines'] and e[0]['lines'][0]['steps'], e" "$OUT/book.json"
-# version 2 (10 Dec): the filler, drawn from the deck's non-engine cards, can be played, but its hand
+# version 2-3 (10 Dec): the filler, drawn from the deck's non-engine cards, can be played, but its hand
 # traps aren't activated going first; and no line Sets a Spell to activate it later
 python3 -c "
 import json,sys
-b=json.load(open(sys.argv[1])); e=b['entries'][0]; assert b['v']==2, b.get('v')
+b=json.load(open(sys.argv[1])); e=b['entries'][0]; assert b['v']==3, b.get('v')
 fill=set(e['filler'])-set(e['key'])
 HT=('Ash Blossom','Effect Veiler','Ghost Ogre','Droll','Mulcharmy')
 bad=[s['l'] for l in e['lines'] for s in l['steps'] if s.get('p')==0 and s.get('t')==1 and s.get('o')==2 and s.get('k')==6 and any(h in s['l'] for h in HT)]
 assert not bad, bad
+# version 3: the lines hold the opponent's passes only (their plays were one sample's)
+ok=lambda x: x in (\"Don't respond\",'Done selecting','Cancel') or x.startswith(\"Don't use\") or x.startswith('No:')
+opp=[s['l'] for l in e['lines'] for s in l['steps'] if s.get('p')==1 and not ok(s['l'])]
+assert not opp, opp
 for l in e['lines']:
     st=[s for s in l['steps'] if s.get('p')==0 and s.get('t')==1]
     sets=[s['c'] for s in st if s.get('k')==5 and s.get('o')==2]  # (kinds: OptKind, 5 SSet, 6 Activate; 2 hand, 8 S/T Zone)
