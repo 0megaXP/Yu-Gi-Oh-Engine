@@ -176,8 +176,9 @@ build/ygoe-cli book-keys examples/decks/elfnote_koller_wien_2026-11.ydk --top 3 
 cat "$OUT/book-keys.txt"
 grep -q "keys from 4000 sampled hands" "$OUT/book-keys.txt"
 grep -qE "^ +1  exact .*Elfnote" "$OUT/book-keys.txt"
+# (--build-seed: the filler is drawn per build, and at 8 seconds what is found depends on it)
 build/ygoe-cli book examples/decks/elfnote_koller_wien_2026-11.ydk --only "Elfnote Lucina" --per-key 8 --iterations 600 \
-  --out "$OUT/book.json" 2>/dev/null | tail -2
+  --build-seed 1 --out "$OUT/book.json" 2>/dev/null | tail -2
 python3 -c "import json,sys; b=json.load(open(sys.argv[1])); e=b['entries']; assert len(e)==1 and e[0]['lines'] and e[0]['lines'][0]['steps'], e" "$OUT/book.json"
 # version 2 (10 Dec): the filler, drawn from the deck's non-engine cards, can be played, but its hand
 # traps aren't activated going first; and no line Sets a Spell to activate it later
@@ -197,7 +198,12 @@ for l in e['lines']:
 YGOE_BOOK_UNSETTLED=1 YGOE_BOT_DEBUG=1 timeout 300 build/ygoe-cli duel examples/decks/elfnote_koller_wien_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk \
   --bot0 normal --bot1 normal --turns 1 --seed 6 --book0 "$OUT/book.json" > /dev/null 2> "$OUT/book-duel.err"
 grep -m3 "opening book" "$OUT/book-duel.err"
-grep -q "opening book, P0: 3 engine cards in hand, an entry for 1 of them" "$OUT/book-duel.err"
+# (an entry for part of the hand whose line passes isn't taken: then "no entry", 10 Dec)
+if python3 -c "import json,sys; sys.exit(json.load(open(sys.argv[1]))['entries'][0]['lines'][0]['first'] == 'Go to End Phase')" "$OUT/book.json"; then
+  grep -q "opening book, P0: 3 engine cards in hand, an entry for 1 of them" "$OUT/book-duel.err"
+else
+  grep -q "opening book, P0: 3 engine cards in hand, no entry" "$OUT/book-duel.err"
+fi
 # a new list of the deck carries the book over (--carry): entries whose hand cards are all still in it
 build/ygoe-cli book-keys examples/decks/elfnote_koller_wien_2026-11.ydk --top 0 --samples 4000 --book "$OUT/book.json" --carry \
   2>/dev/null | grep "carried over" | tee "$OUT/carry.txt"
