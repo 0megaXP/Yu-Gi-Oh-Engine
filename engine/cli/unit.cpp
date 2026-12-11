@@ -15,6 +15,11 @@
 #include "human.h"
 #include "ocgapi_constants.h"
 #include "search.h"
+#include "card.h"
+#include "field.h"
+#include "interpreter.h"
+#include <chrono>
+#include <random>
 
 namespace ygoe {
 
@@ -65,9 +70,66 @@ uint64_t lock_hint(const Evaluator& ev, uint32_t code) {
 	return 0;
 }
 
+// The rules core's "total equal or greater" check before patch 0008 (it tried every superset of a set
+// already reaching the sum): the pruned one must give the same answers.
+int32_t sum_greater_reference(const card_vector& mats, int32_t acc, int32_t index, int32_t opmin) {
+	while(index < (int32_t)mats.size()) {
+		int32_t op1 = mats[index]->sum_param & 0xffff;
+		int32_t op2 = (mats[index]->sum_param >> 16) & 0xffff;
+		if((acc <= op1 && acc + opmin > op1) || (op2 && acc <= op2 && acc + opmin > op2))
+			return TRUE;
+		++index;
+		if(sum_greater_reference(mats, acc - op1, index, std::min(opmin, op1)))
+			return TRUE;
+		if(op2 && sum_greater_reference(mats, acc - op2, index, std::min(opmin, op2)))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+void check_sum_checks() {
+	std::vector<std::unique_ptr<::card>> owned;
+	auto make = [&](uint32_t p) {
+		owned.push_back(std::make_unique<::card>(nullptr));
+		owned.back()->sum_param = p;
+		return owned.back().get();
+	};
+	// 11 Dec: an arena game stuck for 2 h 30 min in check_with_sum_greater_limit (a Ritual's Levels)
+	std::mt19937 rng(7);
+	int same = 0, cases = 0;
+	for(int t = 0; t < 3000; ++t) {
+		card_vector mats;
+		const int n = 1 + static_cast<int>(rng() % 9);
+		for(int i = 0; i < n; ++i) {
+			uint32_t p = 1 + rng() % 8;
+			if(rng() % 4 == 0)
+				p |= (1 + rng() % 8) << 16;  // (a second value, as some cards have)
+			mats.push_back(make(p));
+		}
+		const int32_t acc = 1 + static_cast<int32_t>(rng() % 24);
+		field::sum_deadline_ns = 0;
+		const bool a = field::check_with_sum_greater_limit(mats, acc, 0, 0x7fffffff, nullptr) != 0;
+		const bool b = sum_greater_reference(mats, acc, 0, 0x7fffffff) != 0;
+		same += a == b;
+		++cases;
+	}
+	check(same == cases, "rules core: the pruned sum check gives the old answers (3000 random sets of up to 9 cards)");
+	// past the script deadline it fails at once: 34 cards that can't reach 1000 would try 2^34 sets
+	card_vector big;
+	for(int i = 0; i < 34; ++i)
+		big.push_back(make(1));
+	field::sum_deadline_ns = interpreter::now_ns() + 50'000'000;  // 50 ms
+	const auto t0 = std::chrono::steady_clock::now();
+	const bool found = field::check_with_sum_greater_limit(big, 1000, 0, 0x7fffffff, nullptr) != 0;
+	const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+	field::sum_deadline_ns = 0;
+	check(!found && secs < 2.0, "rules core: a sum check past the script deadline stops (34 cards, 1000: under 2 s)");
+}
+
 }  // namespace
 
 int run_unit(const CardDB& db) {
+	check_sum_checks();
 	Deck d;
 	for(uint32_t c : {kAsh, kOgre, kVeiler, kSkull, kEvilBox, kImpulse, kTerraforming})
 		for(int i = 0; i < 3; ++i)

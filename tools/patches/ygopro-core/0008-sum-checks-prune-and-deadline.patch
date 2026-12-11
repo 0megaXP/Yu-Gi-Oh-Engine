@@ -1,0 +1,108 @@
+ygoe: the sum checks (a Ritual's "total Levels equal or greater", Synchro/Xyz Levels) stop at the
+script deadline, and the "greater" one no longer tries the supersets of a set already reaching the
+sum (none can pass). 11 Dec: arena games stuck for 2 h 30 min in check_with_sum_greater_limit,
+where the deadline of 0005/0007 (Lua only) never fired.
+
+--- a/field.h
++++ b/field.h
+@@ -396,6 +396,14 @@
+ 
+ class field {
+ public:
++	// ygoe: the sum checks (a Ritual's "total Levels equal or greater", Synchro and Xyz materials)
++	// try sets of the candidate cards, so with many candidates they can run for hours in C++,
++	// where the script deadline (interpreter::script_deadline_ns) isn't seen. Past it they fail.
++	// (the checks are static: the deadline of the duel being processed on this thread, set with it)
++	static thread_local int64_t sum_deadline_ns;
++	static thread_local int64_t sum_expired_for;
++	static thread_local uint32_t sum_ops;
++	static bool sum_expired();
+ 	duel* pduel;
+ 	std::array<player_info,2> player;
+ 	card* temp_card;
+--- a/field.cpp
++++ b/field.cpp
+@@ -2614,8 +2614,23 @@
+ 		return FALSE;
+ 	return TRUE;
+ }
++thread_local int64_t field::sum_deadline_ns = 0;
++thread_local int64_t field::sum_expired_for = 0;
++thread_local uint32_t field::sum_ops = 0;
++bool field::sum_expired() {
++	const int64_t deadline = sum_deadline_ns;
++	if(deadline == 0)
++		return false;
++	if(sum_expired_for == deadline)
++		return true;
++	if((++sum_ops & 0xff) != 0 || interpreter::now_ns() < deadline)
++		return false;
++	sum_expired_for = deadline;
++	interpreter::budget_hit();
++	return true;
++}
+ int32_t field::check_with_sum_limit(const card_vector& mats, int32_t acc, int32_t index, int32_t count, int32_t min, int32_t max, int32_t* should_continue) {
+-	if(count > max)
++	if(count > max || sum_expired())
+ 		return FALSE;
+ 	while(index < (int32_t)mats.size()) {
+ 		int32_t op1 = mats[index]->sum_param & 0xffff;
+@@ -2633,6 +2648,8 @@
+ 	return FALSE;
+ }
+ int32_t field::check_with_sum_limit_m(const card_vector& mats, int32_t acc, int32_t index, int32_t min, int32_t max, int32_t must_count, int32_t* should_continue) {
++	if(sum_expired())
++		return FALSE;
+ 	if(acc == 0)
+ 		return index == must_count && 0 >= min && 0 <= max;
+ 	if(index == must_count)
+@@ -2648,12 +2665,18 @@
+ 	return FALSE;
+ }
+ int32_t field::check_with_sum_greater_limit(const card_vector& mats, int32_t acc, int32_t index, int32_t opmin, int32_t* should_continue) {
++	if(sum_expired())
++		return FALSE;
+ 	while(index < (int32_t)mats.size()) {
+ 		int32_t op1 = mats[index]->sum_param & 0xffff;
+ 		int32_t op2 = (mats[index]->sum_param >> 16) & 0xffff;
+ 		if((acc <= op1 && acc + opmin > op1) || (op2 && acc <= op2 && acc + opmin > op2))
+ 			return TRUE;
+ 		++index;
++		// ygoe: the cards chosen already reach the sum (acc <= 0): no card added to them can pass
++		// (acc + opmin only falls), so their supersets aren't tried; they were, every one of them.
++		if(acc <= 0)
++			continue;
+ 		if(check_with_sum_greater_limit(mats, acc - op1, index, std::min(opmin, op1), should_continue))
+ 			return TRUE;
+ 		if(op2 && check_with_sum_greater_limit(mats, acc - op2, index, std::min(opmin, op2), should_continue))
+@@ -2662,6 +2685,8 @@
+ 	return FALSE;
+ }
+ int32_t field::check_with_sum_greater_limit_m(const card_vector& mats, int32_t acc, int32_t index, int32_t opmin, int32_t must_count, int32_t* should_continue) {
++	if(sum_expired())
++		return FALSE;
+ 	if(acc <= 0)
+ 		return index == must_count && acc + opmin > 0;
+ 	if(index == must_count)
+--- a/ocgapi.cpp
++++ b/ocgapi.cpp
+@@ -113,8 +113,10 @@
+ int OCG_DuelProcess(OCG_Duel ocg_duel) {
+ 	auto* pduel = static_cast<duel*>(ocg_duel);
+ 	pduel->buff.clear();
+-	if(pduel->lua)  // ygoe: a new deadline for card scripts for each call
++	if(pduel->lua) {  // ygoe: a new deadline for card scripts for each call
+ 		pduel->lua->script_deadline_ns = interpreter::now_ns() + interpreter::budget_ns();
++		field::sum_deadline_ns = pduel->lua->script_deadline_ns;
++	}
+ 	auto flag = OCG_DUEL_STATUS_END;
+ 	do {
+ 		flag = pduel->game_field->process();
+@@ -122,6 +124,7 @@
+ 	} while(pduel->buff.size() == 0 && flag == OCG_DUEL_STATUS_CONTINUE);
+ 	if(pduel->lua)
+ 		pduel->lua->script_deadline_ns = 0;  // ygoe: no deadline outside a call (a card added later)
++	field::sum_deadline_ns = 0;
+ 	return flag;
+ }
+ 

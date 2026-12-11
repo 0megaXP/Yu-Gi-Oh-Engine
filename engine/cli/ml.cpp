@@ -289,11 +289,13 @@ struct Pos {
 // The nightly self-play and arena: a move past 120 s (YGOE_MOVE_SECONDS) is cancelled, and a
 // move that still doesn't return after that (stuck: in the rules core, or a loop that doesn't
 // stop on the cancel) is written as a replay to $YGOE_STUCK_DIR (default "stuck"), which the
-// workflow uploads (ci-stuck-*); the process's own time limit then ends it.
-static void ci_watchdog(PlayConfig& pc) {
+// workflow uploads (ci-stuck-*); the process's own time limit then ends it, or with `exit`, the
+// process ends there (the arena: its results are written after each game, and a stuck game held
+// its process to the 150-minute limit, 11 Dec).
+static void ci_watchdog(PlayConfig& pc, bool exit = false) {
 	const char* e = std::getenv("YGOE_MOVE_SECONDS");
 	pc.move_limit = e ? std::atof(e) : 120.0;
-	pc.on_stuck = [](const std::string& replay) {
+	pc.on_stuck = [exit](const std::string& replay) {
 		const char* d = std::getenv("YGOE_STUCK_DIR");
 		const std::filesystem::path dir = d && *d ? d : "stuck";
 		std::error_code ec;
@@ -301,6 +303,12 @@ static void ci_watchdog(PlayConfig& pc) {
 		const auto f = dir / ("stuck-" + std::to_string(std::time(nullptr)) + "-" + std::to_string(::getpid()) + ".json");
 		std::ofstream(f) << replay << "\n";
 		std::fprintf(stderr, "stuck: a move didn't return after being cancelled; the game is in %s\n", f.string().c_str());
+		if(exit) {
+			std::fprintf(stderr, "stuck: ending the process (the games before it are written)\n");
+			std::fflush(stdout);
+			std::fflush(stderr);
+			std::_Exit(3);
+		}
 	};
 }
 
@@ -685,12 +693,28 @@ int run_arena(const std::vector<std::string>& decks_paths, const CardDB& db, Scr
 	pc.max_seconds = 900;  // a game the bots keep repeating something in is cut, not waited for
 	pc.iterations = std::stoi(get("iterations", "300"));
 	pc.max_turns = std::stoi(get("turns", "14"));
-	ci_watchdog(pc);
+	ci_watchdog(pc, true);
 	const uint64_t seed = std::stoull(get("seed", "1"));
 	double points = 0;
 	int played = 0;
 	std::vector<double> pairs;
 	double pair_points = 0;
+	// (written after each game: a process ended by a stuck game keeps the ones before it)
+	auto write_out = [&] {
+		if(!opt.count("out"))
+			return;
+		const double share = played ? points / played : 0.5;
+		const std::string path = get("out", "");
+		{
+			std::ofstream o(path + ".tmp");
+			o << "{\"score\":" << share << ",\"games\":" << played << ",\"pairs\":[";
+			for(size_t i = 0; i < pairs.size(); ++i)
+				o << (i ? "," : "") << pairs[i];
+			o << "]}\n";
+		}
+		std::error_code ec;
+		std::filesystem::rename(path + ".tmp", path, ec);
+	};
 	for(int gi = 0; gi < games; ++gi) {
 		// deck pairs in turn (each --seed starts further along, so parallel arenas cover different
 		// pairs); the new bot sits first, then second, with the same decks and shuffles
@@ -718,16 +742,12 @@ int run_arena(const std::vector<std::string>& decks_paths, const CardDB& db, Scr
 		std::printf("game %d/%d: new bot %s, %s %d turns -> %.2f (total %.2f/%d)\n", gi + 1, games, new_first ? "first" : "second",
 		            g.finished ? "finished" : "cut", g.turns, r, points, played);
 		std::fflush(stdout);
+		if(gi % 2 == 1)
+			write_out();  // (a whole pair: a half pair isn't counted)
 	}
 	const double share = played ? points / played : 0.5;
 	std::printf("new bot score: %.3f over %d games\n", share, played);
-	if(opt.count("out")) {
-		std::ofstream o(get("out", ""));
-		o << "{\"score\":" << share << ",\"games\":" << played << ",\"pairs\":[";
-		for(size_t i = 0; i < pairs.size(); ++i)
-			o << (i ? "," : "") << pairs[i];
-		o << "]}\n";
-	}
+	write_out();
 	return 0;
 }
 
