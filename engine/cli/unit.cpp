@@ -107,9 +107,10 @@ void check_sum_checks() {
 			mats.push_back(make(p));
 		}
 		const int32_t acc = 1 + static_cast<int32_t>(rng() % 24);
+		// (0xffff: what Group.CheckWithSumGreater passes; a bigger start would overflow acc + opmin)
 		field::sum_deadline_ns = 0;
-		const bool a = field::check_with_sum_greater_limit(mats, acc, 0, 0x7fffffff, nullptr) != 0;
-		const bool b = sum_greater_reference(mats, acc, 0, 0x7fffffff) != 0;
+		const bool a = field::check_with_sum_greater_limit(mats, acc, 0, 0xffff, nullptr) != 0;
+		const bool b = sum_greater_reference(mats, acc, 0, 0xffff) != 0;
 		same += a == b;
 		++cases;
 	}
@@ -120,7 +121,7 @@ void check_sum_checks() {
 		big.push_back(make(1));
 	field::sum_deadline_ns = interpreter::now_ns() + 50'000'000;  // 50 ms
 	const auto t0 = std::chrono::steady_clock::now();
-	const bool found = field::check_with_sum_greater_limit(big, 1000, 0, 0x7fffffff, nullptr) != 0;
+	const bool found = field::check_with_sum_greater_limit(big, 1000, 0, 0xffff, nullptr) != 0;
 	const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 	field::sum_deadline_ns = 0;
 	check(!found && secs < 2.0, "rules core: a sum check past the script deadline stops (34 cards, 1000: under 2 s)");
