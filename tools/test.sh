@@ -158,6 +158,17 @@ assert [d["why"] for d in r["decks"]].count("included") == 1, r["decks"]
 assert sum("Despia Branded" in x["name"] for x in json.load(open(o + "/meta2.json"))["lists"]) == 2
 print("  included:", [d["file"] for d in r["decks"] if d["why"] == "included"])
 PY
+# --keep-names: a list with the same cards as one already there keeps that name (11 Dec: lists dated
+# "1 week ago" got a new date, so a new name and a reset book, every day); a changed list doesn't
+mkdir -p "$OUT/keep"
+k=$(ls "$OUT/meta1" | grep "^a_")
+sed "s/^#created.*/#created old header/" "$OUT/meta1/$k" > "$OUT/keep/${k%_*}_2000-01-01.ydk"
+b0=$(ls "$OUT/meta1" | grep "^b_")
+sed "s/^1000$/1999/" "$OUT/meta1/$b0" > "$OUT/keep/${b0%_*}_2000-01-01.ydk"
+python3 tools/ml/meta.py --out-decks "$OUT/meta4" --out-lists "$OUT/meta4.json" --report "$OUT/meta4r.json" --cache "$OUT/meta-cache.json" \
+  --keep-names "$OUT/keep" > /dev/null
+ls "$OUT/meta4" | grep -qx "${k%_*}_2000-01-01.ydk"
+ls "$OUT/meta4" | grep -qx "$b0"
 # --banlist: only its lists from the current Forbidden & Limited List (here 75 days ago: the Top 4 of
 # 60 days ago counts, the win of 90 days ago doesn't); the date read from Konami's page's wording
 b=$(python3 -c "import datetime; print(datetime.date.today() - datetime.timedelta(days=75))")
@@ -209,9 +220,37 @@ else
   grep -q "opening book, P0: 3 engine cards in hand, no entry" "$OUT/book-duel.err"
 fi
 # a new list of the deck carries the book over (--carry): entries whose hand cards are all still in it
+# (the same cards under a new name: the book kept whole, 11 Dec; a list with a card changed: carried)
 build/ygoe-cli book-keys examples/decks/elfnote_koller_wien_2026-11.ydk --top 0 --samples 4000 --book "$OUT/book.json" --carry \
   2>/dev/null | grep "carried over" | tee "$OUT/carry.txt"
+grep -q "the same cards (a renamed list), the book kept whole" "$OUT/carry.txt"
+sed '0,/^!side/s/^!side/97268402\n!side/' examples/decks/elfnote_koller_wien_2026-11.ydk > "$OUT/plus-one.ydk"
+grep -q "^!side" "$OUT/plus-one.ydk" || echo 97268402 >> "$OUT/plus-one.ydk"
+build/ygoe-cli book-keys "$OUT/plus-one.ydk" --top 0 --samples 4000 --book "$OUT/book.json" --carry \
+  2>/dev/null | grep "carried over" | tee "$OUT/carry.txt"
 grep -q ": 1 of 1 entries" "$OUT/carry.txt"
+# lines named by the key's first play: one opening with a filler body (Effect Veiler) and one without
+# are one opening (11 Dec); a line activating the filler's hand trap is dropped (Junoldo's Ash)
+python3 -c "
+import json,sys
+b=json.load(open(sys.argv[1])); e=b['entries'][0]; k=e['key'][0]
+st=lambda l,c,kind: {'p':0,'t':1,'k':kind,'l':l,'c':c,'o':2}
+luc=[st('Special Summon Elfnote Lucina from hand',k,2)]
+mk=lambda first,steps,held: {'first':first,'clean':held,'held':held,'builds':2,'wins':1,'held_sum':2*held,'clean_sum':2*held,'steps':steps,'hits':[]}
+e['builds']=2
+e['lines']=[mk('Normal Summon Effect Veiler',[st('Normal Summon Effect Veiler',97268402,1)]+luc,0.8),
+            mk('Special Summon Elfnote Lucina from hand',luc,0.7),
+            mk('Go to End Phase',[{'p':0,'t':1,'k':9,'l':'Go to End Phase'},{'p':0,'t':7,'k':6,'l':'Chain Ash Blossom & Joyous Spring (hand)','c':14558127,'o':2}],0.9)]
+json.dump(b,open(sys.argv[2],'w'))" "$OUT/book.json" "$OUT/book-names.json"
+build/ygoe-cli book examples/decks/elfnote_koller_wien_2026-11.ydk --book "$OUT/book-names.json" --only "Elfnote Lucina" --max-keys 0 \
+  --out "$OUT/book-names-out.json" 2>/dev/null | grep "named by the key" | tee "$OUT/names.txt"
+grep -q "1 entries' lines named by the key's first play" "$OUT/names.txt"
+python3 -c "
+import json,sys
+e=json.load(open(sys.argv[1]))['entries'][0]; f=[l['first'] for l in e['lines']]
+assert f==['Special Summon Elfnote Lucina from hand'], f
+l=e['lines'][0]; assert l['wins']==2 and l['builds']==2 and abs(l['held_sum']/2-0.8)<1e-6 and l['steps'][0]['c']==97268402, l
+assert not any('Ash Blossom' in s['l'] for l in e['lines'] for s in l['steps'] if s.get('p')==0), f" "$OUT/book-names-out.json"
 lucina=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['entries'][0]['key'][0])" "$OUT/book.json")
 grep -vx "$lucina" examples/decks/elfnote_koller_wien_2026-11.ydk > "$OUT/no-lucina.ydk"
 build/ygoe-cli book-keys "$OUT/no-lucina.ydk" --top 0 --samples 4000 --book "$OUT/book.json" --carry 2>/dev/null | grep "carried over" | tee "$OUT/carry.txt"

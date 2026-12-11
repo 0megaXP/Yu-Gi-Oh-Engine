@@ -103,7 +103,10 @@ jobs:
           mkdir -p format meta
           # (--include "<archetype>" --banlist auto: one Filippo wants learned anyway, in place of the last
           # usage pick, its best list since the current Forbidden & Limited List; Branded Despia 9-10 Dec)
-          if python3 tools/ml/meta.py --out-decks format --out-lists meta/lists.json --report meta/report.json; then
+          # (--keep-names decks: a list with the same cards as one in decks/ keeps its name, its book and
+          # data with it: lists dated "1 week ago" were renamed every day, 11 Dec)
+          if python3 tools/ml/meta.py --out-decks format --out-lists meta/lists.json --report meta/report.json \
+              --keep-names decks; then
             echo "decks picked from YGOPRODeck's top cuts"
           else
             rm -f format/*.ydk meta/lists.json

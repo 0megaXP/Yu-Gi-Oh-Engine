@@ -20,7 +20,10 @@ order, e.g. "Branded Despia" for their "Despia Branded"): its best list of the l
 usage pick (none found: the usual decks; its lists join the deck library too). With --banlist,
 only its lists from the current TCG Forbidden & Limited List on count: "auto" reads the list's
 date from Konami's page (yugioh-card.com/en/limited/), else --banlist-default. Each is written as
-one .ydk: its best scoring list (the most recent on a tie). All
+one .ydk: its best scoring list (the most recent on a tie). With --keep-names, a list whose cards
+are the same as a .ydk already in that folder (the repo's decks/) keeps that file's name: a list
+YGOPRODeck dates only as "1 week ago" got a new date, and so a new name, every day (11 Dec: the
+same Elfnote and Unchained lists renamed daily, and each rename reset their opening books). All
 the window's lists go to --out-lists, for the deck library the bots guess opponents from
 (decklib.py). With fewer than 3 archetypes found (no network, the site changed) it writes
 nothing and exits 1, so the pipeline keeps the decks it has.
@@ -142,6 +145,32 @@ def fetch_banlist_date():
         return None
 
 
+def ydk_cards(path):
+    """The (main, extra, side) of a .ydk, each sorted: what tells two lists apart (not their header)."""
+    parts, cur = {"main": [], "extra": [], "side": []}, None
+    for line in open(path, encoding="utf-8"):
+        line = line.strip()
+        if line.startswith("#main"):
+            cur = "main"
+        elif line.startswith("#extra"):
+            cur = "extra"
+        elif line.startswith("!side"):
+            cur = "side"
+        elif line and cur and line.isdigit():
+            parts[cur].append(int(line))
+    return tuple(tuple(sorted(parts[k])) for k in ("main", "extra", "side"))
+
+
+def kept_names(folder):
+    """The cards of each .ydk in `folder` -> its file name."""
+    out = {}
+    if folder and os.path.isdir(folder):
+        for n in sorted(os.listdir(folder)):
+            if n.endswith(".ydk"):
+                out.setdefault(ydk_cards(os.path.join(folder, n)), n)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-decks", required=True)
@@ -156,6 +185,7 @@ def main():
                                       "'auto' (Konami's page) or its date")
     ap.add_argument("--banlist-default", help="the list's date when 'auto' can't read the page")
     ap.add_argument("--cache", help="read the pages from this file instead of the site (tests)")
+    ap.add_argument("--keep-names", help="a folder of the current .ydk files: a list with the same cards keeps its name")
     a = ap.parse_args()
     today = datetime.date.today()
     since = today - datetime.timedelta(weeks=a.weeks)
@@ -251,12 +281,17 @@ def main():
             pick_u.pop()
         included.append(k)
     os.makedirs(a.out_decks, exist_ok=True)
+    known = kept_names(a.keep_names)
     chosen = []
     for k in pick_r + pick_u + included:
         best = max(by[k], key=lambda l: (l["points"], l["date"]))
         slug = re.sub(r"[^a-z0-9]+", "-", k.lower()).strip("-")
         who = re.sub(r"[^a-z0-9]+", "-", (best["player"].split() or ["player"])[-1].lower()).strip("-") or "player"
         name = f"{slug}_{who}_{best['date']}.ydk"
+        same = known.get((tuple(sorted(int(c) for c in best["main"])), tuple(sorted(int(c) for c in best["extra"])),
+                          tuple(sorted(int(c) for c in best["side"]))))
+        if same and same.startswith(f"{slug}_{who}_"):
+            name = same  # (the same list: its name, and so its book and data, kept)
         with open(os.path.join(a.out_decks, name), "w", encoding="utf-8") as f:
             f.write(f"#created by Yu-Gi-Oh! Engine — {k}, {best['player']}, {best['event']} {best['placement']} "
                     f"({best['date']}), via YGOPRODeck\n#main\n")

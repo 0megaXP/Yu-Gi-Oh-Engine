@@ -74,6 +74,9 @@ public:
 	// planned again on a sample where a draw makes them stop fitting (Pot of Desires).
 	static constexpr int VERSION = 4;
 	int version = VERSION;
+	// The deck list's cards it was built with (book_cards): a list renamed with the same cards keeps
+	// its book whole (--carry; 11 Dec, the same lists got a new name every day).
+	std::string cards;
 	std::vector<BookEntry> entries;
 	bool parse(const CardDB& db, const std::string& json_text, std::string* err = nullptr);
 	std::string to_json(const CardDB& db) const;
@@ -95,6 +98,25 @@ public:
 // builds, or leads every other first play on average by 0.05 (or it was built 5 times: the best on
 // average).
 bool book_settled(const BookEntry& e);
+// The order of an entry's lines, `n` its builds (OpeningBook::add_build).
+bool book_line_before(const BookLine& x, const BookLine& y, int n);
+// A deck's cards (main, Extra, Side: script ids, sorted), as OpeningBook::cards.
+std::string book_cards(const CardDB& db, const Deck& deck);
+
+// The name of a line's first play, as builds vote on it: the first play of a card of the key. A line
+// that opens with a filler card (a hand trap Normal Summoned as a body) is named by the key's first
+// play after it (11 Dec: the filler is drawn per build, so "Normal Summon Mulcharmy Fuwalos" and
+// "Activate Ars Magna of Infinity and Finity" split one opening's votes and the entry never settled).
+// The line's own steps aren't changed: replayed on a hand without that filler, a stand-in body plays it
+// (replay_labels) or the next line does.
+std::string book_label(const CardDB& db, const std::vector<uint32_t>& key, const std::vector<Step>& steps, const std::string& label);
+// The entry's lines named by book_label, those named the same merged (their builds, wins and sums
+// added; the better line's steps kept). True if anything changed.
+bool book_relabel(const CardDB& db, BookEntry& e);
+// A line where `me` activates one of the filler's hand traps (a non-engine hand trap outside the key):
+// going first, with the opponent passing, it answers nothing (11 Dec: Junoldo's entry chained Ash
+// Blossom in its own End Phase). Such a line isn't kept.
+bool book_uses_filler_trap(const CardDB& db, const Evaluator& ev, const std::vector<uint32_t>& key, const std::vector<Step>& steps);
 
 
 
@@ -137,9 +159,13 @@ std::vector<uint32_t> draw_filler(const HandKeys& hk, size_t n, uint64_t seed);
 
 // One build of the entry for a key. The hand is the key plus `filler`; the filler can be played (a body,
 // a cost), but its hand traps aren't activated (`hand_traps`: going first they answer nothing).
+// `known`: lines the book already has for this hand (the entry's own, its smaller keys'), replayed on
+// this build's hand and judged with the search's (11 Dec: a build that missed a combo an earlier build
+// found scored passing higher, and the same hand went 0.45 / 0.69 / 0.49 over three builds).
 BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& deck, const std::vector<uint32_t>& key,
                            const std::vector<uint32_t>& filler, const SearchConfig& base, double seconds, uint64_t seed,
                            const std::function<void(const std::string&)>& log = {},
-                           const std::vector<uint32_t>& hand_traps = {});
+                           const std::vector<uint32_t>& hand_traps = {},
+                           const std::vector<std::vector<Step>>& known = {});
 
 }  // namespace ygoe

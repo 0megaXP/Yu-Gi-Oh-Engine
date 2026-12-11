@@ -92,6 +92,7 @@ bool OpeningBook::parse(const CardDB& db, const std::string& text, std::string* 
 		return false;
 	deck = v["deck"].str();
 	version = static_cast<int>(v["v"].integer(1));
+	cards = v["cards"].str();
 	entries.clear();
 	for(const auto& e : v["entries"].items()) {
 		BookEntry be;
@@ -134,7 +135,7 @@ bool OpeningBook::parse(const CardDB& db, const std::string& text, std::string* 
 std::string OpeningBook::to_json(const CardDB& db) const {
 	std::ostringstream o;
 	o.imbue(std::locale::classic());
-	o << "{\"deck\":" << json::quote(deck) << ",\"v\":" << version << ",\"entries\":[";
+	o << "{\"deck\":" << json::quote(deck) << ",\"v\":" << version << ",\"cards\":" << json::quote(cards) << ",\"entries\":[";
 	for(size_t i = 0; i < entries.size(); ++i) {
 		const BookEntry& e = entries[i];
 		o << (i ? ",\n" : "\n") << "{\"key\":" << ids_json(db, e.key) << ",\"filler\":" << ids_json(db, e.filler) << ",\"day\":" << e.day << ",\"builds\":" << e.builds << ",\"settled\":" << (book_settled(e) ? 1 : 0)
@@ -202,6 +203,114 @@ bool book_settled(const BookEntry& e) {
 	return true;
 }
 
+bool book_line_before(const BookLine& x, const BookLine& y, int n) {
+	// (a first play judged once doesn't outrank one judged more often by luck alone; from 3 builds,
+	// one found in fewer than half of them comes after those found in more)
+	const bool fx = n < 3 || x.builds * 2 >= n, fy = n < 3 || y.builds * 2 >= n;
+	if(fx != fy)
+		return fx;
+	const double px = x.mean_held() - (x.builds < 2 ? 0.03 : 0), py = y.mean_held() - (y.builds < 2 ? 0.03 : 0);
+	return px > py;
+}
+
+std::string book_label(const CardDB& db, const std::vector<uint32_t>& key, const std::vector<Step>& steps, const std::string& label) {
+	auto in_key = [&](uint32_t code) {
+		return code && std::find(key.begin(), key.end(), db.script_id(code)) != key.end();
+	};
+	bool first = true;
+	for(const auto& st : steps) {
+		if(st.player != 0 || st.minor || step_pass(st))
+			continue;
+		if(st.type != DecisionType::Idle && st.type != DecisionType::Chain && st.type != DecisionType::Battle &&
+		   st.type != DecisionType::EffectYesNo)
+			continue;
+		if(first && (!st.code || in_key(st.code) || st.label != label))
+			return label;  // (opens with a card of the key, or isn't a card's play: the name stands)
+		first = false;
+		if(in_key(st.code))
+			return st.label;
+	}
+	return label;
+}
+
+bool book_relabel(const CardDB& db, BookEntry& e) {
+	bool changed = false;
+	std::vector<std::vector<BookLine>> groups;
+	for(auto& l : e.lines) {
+		const std::string name = book_label(db, e.key, l.steps, l.first);
+		changed |= name != l.first;
+		l.first = name;
+		auto it = std::find_if(groups.begin(), groups.end(), [&](const std::vector<BookLine>& g) { return g.front().first == name; });
+		if(it == groups.end())
+			groups.push_back({std::move(l)});
+		else
+			it->push_back(std::move(l));
+	}
+	std::vector<BookLine> out;
+	for(auto& g : groups) {
+		if(g.size() == 1) {
+			out.push_back(std::move(g.front()));
+			continue;
+		}
+		// The same opening more than once (with a filler body, without): judged in the same builds, so
+		// not added up. Its score: the best of those judged in half its builds at least (one build's
+		// lucky score doesn't stand for it); its line: the best one; its wins: all of theirs.
+		changed = true;
+		int builds = 0, wins = 0;
+		for(const auto& l : g) {
+			builds = std::max(builds, l.builds);
+			wins += l.wins;
+		}
+		const BookLine* score = nullptr;
+		const BookLine* line = nullptr;
+		for(const auto& l : g) {
+			if(l.builds * 2 >= builds && (!score || l.mean_held() > score->mean_held()))
+				score = &l;
+			if(!line || l.held > line->held)
+				line = &l;
+		}
+		BookLine m = *line;
+		m.builds = builds;
+		m.wins = std::min(wins, builds);
+		m.held_sum = score->mean_held() * builds;
+		m.clean_sum = score->mean_clean() * builds;
+		out.push_back(std::move(m));
+	}
+	if(changed) {
+		const int n = e.builds;
+		std::stable_sort(out.begin(), out.end(), [n](const BookLine& x, const BookLine& y) { return book_line_before(x, y, n); });
+	}
+	e.lines = std::move(out);
+	return changed;
+}
+
+bool book_uses_filler_trap(const CardDB& db, const Evaluator& ev, const std::vector<uint32_t>& key, const std::vector<Step>& steps) {
+	for(const auto& st : steps) {
+		if(st.player != 0 || st.minor || step_pass(st) || st.kind != OptKind::Activate || !st.code || st.loc != 0x02 /* LOCATION_HAND */)
+			continue;
+		if(std::find(key.begin(), key.end(), db.script_id(st.code)) != key.end())
+			continue;
+		const CardRole& r = ev.role(0, st.code);
+		if(r.hand_trap && !r.engine)
+			return true;
+	}
+	return false;
+}
+
+std::string book_cards(const CardDB& db, const Deck& deck) {
+	std::string out;
+	for(const auto* part : {&deck.main, &deck.extra, &deck.side}) {
+		std::vector<uint32_t> ids;
+		for(uint32_t c : *part)
+			ids.push_back(db.script_id(c));
+		std::sort(ids.begin(), ids.end());
+		for(uint32_t c : ids)
+			out += std::to_string(c) + ",";
+		out += "|";
+	}
+	return out;
+}
+
 size_t OpeningBook::settled() const {
 	size_t n = 0;
 	for(const auto& e : entries)
@@ -249,15 +358,7 @@ void OpeningBook::add_build(BookEntry b) {
 		}
 	}
 	const int n = e->builds;
-	std::stable_sort(e->lines.begin(), e->lines.end(), [n](const BookLine& x, const BookLine& y) {
-		// (a first play judged once doesn't outrank one judged more often by luck alone; from 3 builds,
-		// one found in fewer than half of them comes after those found in more)
-		const bool fx = n < 3 || x.builds * 2 >= n, fy = n < 3 || y.builds * 2 >= n;
-		if(fx != fy)
-			return fx;
-		const double px = x.mean_held() - (x.builds < 2 ? 0.03 : 0), py = y.mean_held() - (y.builds < 2 ? 0.03 : 0);
-		return px > py;
-	});
+	std::stable_sort(e->lines.begin(), e->lines.end(), [n](const BookLine& x, const BookLine& y) { return book_line_before(x, y, n); });
 	if(e->lines.size() > 5)
 		e->lines.resize(5);
 }
@@ -391,7 +492,8 @@ std::vector<uint32_t> draw_filler(const HandKeys& hk, size_t n, uint64_t seed) {
 
 BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& deck, const std::vector<uint32_t>& key,
                            const std::vector<uint32_t>& filler, const SearchConfig& base, double seconds, uint64_t seed,
-                           const std::function<void(const std::string&)>& log, const std::vector<uint32_t>& hand_traps) {
+                           const std::function<void(const std::string&)>& log, const std::vector<uint32_t>& hand_traps,
+                           const std::vector<std::vector<Step>>& known) {
 	BookEntry entry;
 	entry.key = key;
 	std::sort(entry.key.begin(), entry.key.end());
@@ -485,6 +587,15 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 			for(const auto& t : m.best)
 				seeds.push_back(t);
 	}
+	// the lines the book already has for this hand, replayed on this build's (a filler card a line
+	// played and this hand lacks: a stand-in body, else the line is left out)
+	for(const auto& steps : known) {
+		Trajectory t;
+		t.steps = steps;
+		t.root = 0;
+		if(searcher.replay_labels(roots[0], t, 0, 1, -1e9, true) && !t.steps.empty() && t.steps.size() == t.responses.size())
+			seeds.push_back(std::move(t));
+	}
 	auto checks = searcher.check_openers(roots, 0, cfg, seeds, std::max(1.0, seconds - elapsed()), 4);
 	if(checks.empty()) {
 		// one way to start (or no hand trap anywhere): its line, planned
@@ -540,8 +651,15 @@ BookEntry build_book_entry(const CardDB& db, ScriptCache& scripts, const Deck& d
 	for(const auto& oc : checks) {
 		if(entry.lines.size() >= 3)
 			break;
+		if(book_uses_filler_trap(db, eval, entry.key, oc.line.steps)) {
+			if(log)
+				log("   (a line activating the filler's hand trap left out: " + oc.label.substr(0, 60) + ")");
+			continue;
+		}
 		BookLine bl;
-		bl.first = oc.label;
+		bl.first = book_label(db, entry.key, oc.line.steps, oc.label);
+		if(std::any_of(entry.lines.begin(), entry.lines.end(), [&](const BookLine& o) { return o.first == bl.first; }))
+			continue;  // (the same opening, named by the key's play: the better one is in already)
 		bl.clean = oc.clean;
 		bl.held = oc.held;
 		bl.steps = oc.line.steps;

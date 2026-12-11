@@ -414,7 +414,10 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 	// entries whose hand cards are all still in the deck, as many copies, are kept, with the lines that
 	// play only cards still in it; each counts as one build (its averages), so it plays again only
 	// once a build with this list agrees. The filler is this deck's (the line doesn't use it).
-	if(a.has("carry")) {
+	const std::string cards = book_cards(db, deck);
+	if(a.has("carry") && !book.cards.empty() && book.cards == cards)
+		std::printf("carried over from %s: the same cards (a renamed list), the book kept whole\n", a.get("book", "").c_str());
+	else if(a.has("carry")) {
 		std::map<uint32_t, int> copies;
 		std::set<uint32_t> has;
 		for(const auto* part : {&deck.main, &deck.extra, &deck.side})
@@ -458,7 +461,7 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 	// did is built again. A book from before version 2 (its fillers were the hand traps alone, and not
 	// played) has its entries reduced to one build each: they play again once a build agrees.
 	{
-		size_t lines = 0, entries = 0;
+		size_t lines = 0, entries = 0, relabelled = 0;
 		const bool upgrade = book.version < OpeningBook::VERSION && !book.entries.empty();
 		std::vector<BookEntry> kept;
 		for(auto& e : book.entries) {
@@ -467,6 +470,12 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 				t.steps = l.steps;
 				return bounced_back(t, 0) || set_then_activated(t, 0, db);
 			};
+			// (11 Dec: lines that activate the filler's hand trap dropped; lines named by the key's first play)
+			e.lines.erase(std::remove_if(e.lines.begin(), e.lines.end(),
+			                             [&](const BookLine& l) { return book_uses_filler_trap(db, ev, e.key, l.steps); }),
+			              e.lines.end());
+			if(book_relabel(db, e))
+				++relabelled;
 			if(e.lines.empty() || dropped(e.lines.front())) {
 				++entries;
 				continue;
@@ -483,7 +492,10 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 			std::printf("%zu entries whose best line is no longer played dropped (built again), %zu other lines of that kind\n", entries, lines);
 		if(upgrade)
 			std::printf("book version %d: its %zu entries reduced to one build each (to be confirmed)\n", book.version, book.entries.size());
+		if(relabelled)
+			std::printf("%zu entries' lines named by the key's first play (openings merged)\n", relabelled);
 		book.version = OpeningBook::VERSION;
+		book.cards = cards;
 	}
 	auto names = [&](const std::vector<uint32_t>& k) {
 		std::string o;
@@ -551,8 +563,22 @@ int cmd_book(const CardDB& db, ScriptCache& scripts, const Args& a, bool keys_on
 		if(const BookEntry* was = book.exact(key))
 			kh ^= static_cast<uint64_t>(was->builds) * 0x9e3779b97f4a7c15ull;
 		const auto filler = draw_filler(hk, 5 - std::min<size_t>(5, key.size()), kh);
+		// the lines the book has for this hand: the entry's own, then those of its smaller keys whose best
+		// line plays (11 Dec: a build starts from them, so it can't lose a combo an earlier one found)
+		std::vector<std::vector<Step>> known;
+		if(const BookEntry* was = book.exact(key))
+			for(const auto& l : was->lines)
+				known.push_back(l.steps);
+		for(const auto& o : book.entries) {
+			if(o.key.size() >= key.size() || o.lines.empty() || !o.lines.front().plays() ||
+			   !std::includes(key.begin(), key.end(), o.key.begin(), o.key.end()))
+				continue;
+			for(size_t i = 0; i < o.lines.size() && i < 2; ++i)
+				if(o.lines[i].plays())
+					known.push_back(o.lines[i].steps);
+		}
 		auto e = build_book_entry(db, scripts, deck, key, filler, cfg, per_key, build_seed + static_cast<uint64_t>(builds) * 7919u,
-		                          [](const std::string& m) { std::printf("%s\n", m.c_str()); std::fflush(stdout); }, hk.hand_traps);
+		                          [](const std::string& m) { std::printf("%s\n", m.c_str()); std::fflush(stdout); }, hk.hand_traps, known);
 		++builds;
 		e.built = built;
 		if(e.lines.empty())
