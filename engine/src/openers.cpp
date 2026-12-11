@@ -194,9 +194,14 @@ bool Searcher::plan_opener(const RootState& root, Trajectory& line, size_t keep,
 		Trajectory t = std::move(starts[i]);
 		const bool puzzle = i == 0 && !arrangements.empty();
 		improve_line(root, t, me, cfg, share, puzzle ? &arrangements : nullptr, puzzle ? share * 0.3 : 0, keep);
-		// Sets after the other plays, when the line plays the same (10 Dec, Filippo: a Set before Pot of
-		// Desires or a search commits a zone and a card before seeing what they bring)
+		// Part of the bot's cleanup of its own lines (live.cpp): Summons that add nothing taken out
+		// (11 Dec, Filippo: hand traps Normal Summoned for no reason), Sets after the other plays (10 Dec:
+		// a Set before Pot of Desires or a search commits a zone and a card before seeing what they bring),
+		// Summons where they're needed. (Not drop_idle_plays: judged on one sample it trimmed Angelechy
+		// Brilliant Move + Foolish Burial Goods's combo back to a pass, the end a hair better there.)
+		drop_idle_summons(root, t, me, cfg.horizon_turns);
 		defer_sets(root, t, me, cfg.horizon_turns);
+		defer_summons(root, t, me, cfg.horizon_turns);
 		if(t.steps.size() > keep && (!have || t.reward > best.reward)) {
 			best = std::move(t);
 			have = true;
@@ -623,6 +628,12 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 			size_t at = 0;
 			int steps = 0, mine = 0;
 			bool broke = false;
+			// Where the line stops fitting this sample (a draw brought other cards: Pot of Desires),
+			// the rest of the turn is planned again from there (11 Dec, Filippo: with the playout prior
+			// alone, Pot's lines scored low and hands holding Pot passed).
+			std::vector<std::vector<uint8_t>> taken;
+			size_t diverged_at = SIZE_MAX;
+			Trajectory rest;
 			while(!d.ended() && d.turn() <= last_turn && steps++ < cfg.max_rollout_steps) {
 				const Decision dec = d.decision();
 				if(dec.options.empty())
@@ -644,6 +655,8 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 						if(dec.minor || dec.options.size() == 1) {
 							pick = 0;
 						} else {
+							if(diverged_at == SIZE_MAX)
+								diverged_at = taken.size();
 							std::vector<double> w(dec.options.size());
 							for(size_t i = 0; i < w.size(); ++i)
 								w[i] = option_weight(d, dec, dec.options[i], me, cfg, mine);
@@ -659,6 +672,11 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 					if(pick == SIZE_MAX)
 						pick = 0;
 				}
+				if(diverged_at != SIZE_MAX) {
+					rest.steps.push_back(make_step(dec, dec.options[pick]));
+					rest.responses.push_back(dec.options[pick].response);
+				}
+				taken.push_back(dec.options[pick].response);
 				if(!d.respond(dec.options[pick].response)) {
 					broke = true;
 					break;
@@ -666,7 +684,16 @@ std::vector<OpenerCheck> Searcher::check_openers(const std::vector<RootState>& r
 			}
 			if(broke)
 				continue;
-			clean_sum[c] += score_end(d);
+			double end = score_end(d);
+			if(diverged_at != SIZE_MAX && !rest.steps.empty() && !stopped()) {
+				RootState from{roots[r].setup, roots[r].history};
+				from.history.insert(from.history.end(), taken.begin(), taken.begin() + static_cast<long>(diverged_at));
+				rest.root = 0;
+				rest.reward = end;
+				improve_line(from, rest, me, cfg, 0.8);
+				end = std::max(end, rest.reward);
+			}
+			clean_sum[c] += end;
 			++clean_n[c];
 		}
 	}

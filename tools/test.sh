@@ -184,7 +184,7 @@ python3 -c "import json,sys; b=json.load(open(sys.argv[1])); e=b['entries']; ass
 # traps aren't activated going first; and no line Sets a Spell to activate it later
 python3 -c "
 import json,sys
-b=json.load(open(sys.argv[1])); e=b['entries'][0]; assert b['v']==3, b.get('v')
+b=json.load(open(sys.argv[1])); e=b['entries'][0]; assert b['v']==4, b.get('v')
 fill=set(e['filler'])-set(e['key'])
 HT=('Ash Blossom','Effect Veiler','Ghost Ogre','Droll','Mulcharmy')
 bad=[s['l'] for l in e['lines'] for s in l['steps'] if s.get('p')==0 and s.get('t')==1 and s.get('o')==2 and s.get('k')==6 and any(h in s['l'] for h in HT)]

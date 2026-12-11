@@ -1061,10 +1061,22 @@ int LiveDuel::choose(BotLevel level) {
 		if(bdbg)
 			std::fprintf(stderr, "   opening book, P%d: %zu engine cards in hand, %s\n", d.player, hand_key.size(),
 			             !e ? "no entry" : is_exact ? "its own entry" : ("an entry for " + std::to_string(e->key.size()) + " of them").c_str());
+		// A card in the hand that draws (an effect of the draw category: Pot of Desires): what the draw
+		// brings can't be in the book (11 Dec, Filippo: hands holding Pot of Desires passed whatever it
+		// would draw; some builds never even tried it).
+		const bool hand_draws = std::any_of(cards.begin(), cards.end(), [&](uint32_t c) {
+			const CardInfo* ci = db_.get(db_.script_id(c));
+			return ci && std::any_of(ci->effects.begin(), ci->effects.end(),
+			                         [](const EffectInfo& x) { return (x.category & 0x10000u) != 0; });  // (CATEGORY_DRAW)
+		});
 		for(size_t li = 0; e && li < e->lines.size(); ++li) {
 			const BookLine& bl = e->lines[li];
-			// An entry for part of the hand that ends the turn at once says nothing about the rest of
-			// the hand (10 Dec: passing with Junoldo and Fortuna, from Fortuna's entry): the search decides.
+			// A pass while the hand could draw: the search decides, seeing the draws (`hand_draws`).
+			if(!bl.plays() && hand_draws) {
+				if(bdbg)
+					std::fprintf(stderr, "   opening book: line %zu passes, but the hand can draw: the search decides\n", li + 1);
+				break;
+			}
 			// A line that needs the opponent to answer its End Phase, or Sets a Spell and activates it later
 			// (books built before 10 Dec: the book job drops them, ygoe-cli book).
 			{
@@ -1076,6 +1088,8 @@ int LiveDuel::choose(BotLevel level) {
 					continue;
 				}
 			}
+			// An entry for part of the hand that ends the turn at once says nothing about the rest of
+			// the hand (10 Dec: passing with Junoldo and Fortuna, from Fortuna's entry): the search decides.
 			if(!is_exact && !bl.plays()) {
 				if(bdbg)
 					std::fprintf(stderr, "   opening book: line %zu passes, the entry is for part of the hand\n", li + 1);

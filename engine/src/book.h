@@ -69,8 +69,10 @@ public:
 	// 2 (10 Dec): fillers drawn from all the deck's non-engine cards, and playable; 3 (10 Dec): lines
 	// scored with the opponent passing (the planned line's own end counted the cards a sampled
 	// opponent threw away in `me`'s turn). Entries of a book before the current version are reduced to
-	// one build each (ygoe-cli book), to be confirmed under the new rules.
-	static constexpr int VERSION = 3;
+	// one build each (ygoe-cli book), to be confirmed under the new rules. 4 (11 Dec): lines get the
+	// bot's cleanup (plays that add nothing dropped: hand traps summoned for no reason), and are
+	// planned again on a sample where a draw makes them stop fitting (Pot of Desires).
+	static constexpr int VERSION = 4;
 	int version = VERSION;
 	std::vector<BookEntry> entries;
 	bool parse(const CardDB& db, const std::string& json_text, std::string* err = nullptr);
