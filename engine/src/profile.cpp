@@ -285,6 +285,27 @@ CardRole classify(const CardDB& db, uint32_t code, const std::vector<uint16_t>& 
 	for(auto s : deck_sets)
 		if(c->has_setcode(s))
 			archetype = true;
+	// A card whose text names a card of the archetype is part of its combo too, though not of the
+	// archetype by its code (12 Dec, Filippo: Comic Cat names "Toon World", Griffoh "Light and
+	// Darkness Ritual"; counted as non-engine, their measured values were the combo's).
+	if(!archetype && !deck_sets.empty()) {
+		const std::string text = db.text(db.script_id(code));
+		const std::string self = db.name(db.script_id(code));
+		for(size_t a = text.find('"'); a != std::string::npos && !archetype;) {
+			const size_t b = text.find('"', a + 1);
+			if(b == std::string::npos)
+				break;
+			const std::string named = text.substr(a + 1, b - a - 1);
+			if(named != self)
+				if(uint32_t id = db.by_name(named)) {
+					const CardInfo* n = db.get(db.script_id(id));
+					for(auto s : deck_sets)
+						if(n && n->has_setcode(s))
+							archetype = true;
+				}
+			a = text.find('"', b + 1);
+		}
+	}
 	role.engine = archetype || (engine_effect && !role.hand_trap);
 	return role;
 }

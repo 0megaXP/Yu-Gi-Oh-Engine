@@ -578,6 +578,10 @@ YGOE_HIDDEN_DEBUG=1 build/ygoe-cli selfplay examples/decks/angelechy_luna_mardel
   --games 1 --iterations 30 --turns 3 --net none --seed 4 --out "$OUT/hidden.jsonl" > /dev/null 2> "$OUT/hidden.txt"
 grep -q "hidden: turn 2" "$OUT/hidden.txt" && ! grep -v " 0 bad" "$OUT/hidden.txt" | grep -q "^hidden" || { echo "hidden information failed"; exit 1; }
 build/ygoe-cli nonengine examples/decks/angelechy_luna_mardelplata_2026-11.ydk examples/decks/elfnote_koller_wien_2026-11.ydk | grep -q "hand trap"
+# a card naming a card of the archetype is engine (12 Dec: Comic Cat names "Toon World"), not non-engine
+build/ygoe-cli nonengine examples/decks/toon_gebhardt_2026-12.ydk > "$OUT/toon_ne.txt"
+grep -q "Effect Veiler" "$OUT/toon_ne.txt"
+! grep -q "Comic Cat" "$OUT/toon_ne.txt"
 python3 tools/ml/train.py "$OUT/sp.jsonl" "$OUT/starts.jsonl" --epochs 2 --out "$OUT/net.json" --report "$OUT/net_report.json" > /dev/null
 # card weights (B1): self-play positions carry their cards; the engine computes the same
 # correction as train.py (weights kept even without enough data, for the check)

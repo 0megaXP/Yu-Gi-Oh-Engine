@@ -34,6 +34,7 @@ struct Bot {
 	std::shared_ptr<const EvalParams> params = nullptr;
 	bool params_set = false;
 	std::shared_ptr<const class OpeningBook> book = nullptr;  // the deck's opening book (book.h), if any
+	bool early_answer = false;  // LiveDuel::set_early_answer
 };
 
 struct PlayConfig {

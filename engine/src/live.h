@@ -87,6 +87,9 @@ public:
 	// The deck's opening book (book.h): going first, the bot plays the book's line for its hand when
 	// one still works on the real position (YGOE_NO_BOOK=1: never).
 	void set_book(int player, std::shared_ptr<const OpeningBook> b) { books_[player & 1] = std::move(b); }
+	// Answer the opponent's first plays with a non-engine card unless the search rates it clearly
+	// worse (12 Dec: off until the arena measures it, ygoe-cli arena --early-answer).
+	void set_early_answer(int player, bool on) { early_answer_[player & 1] = on; }
 	// Learned move policy (policy.h) for both bots' searches.
 	void set_policy(std::shared_ptr<const class Policy> p) { policies_[0] = policies_[1] = std::move(p); }
 	// One player's bot only (two bots with different policies, to compare them).
@@ -272,6 +275,7 @@ private:
 	int other_player_ = -1;
 	std::shared_ptr<const PieceGuide> guides_[2];
 	std::shared_ptr<const OpeningBook> books_[2];
+	bool early_answer_[2] = {false, false};
 	// The book line being played (its hand traps' switch lines), the turn it was taken in, and the
 	// switch line just taken (the opponent's own choices after their hand trap don't end it).
 	BookLine book_line_;

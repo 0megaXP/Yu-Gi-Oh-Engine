@@ -63,6 +63,8 @@ Game play_game(const CardDB& db, ScriptCache& scripts, const Deck& d0, const Dec
 	live.set_guide(1, b1.guide);
 	live.set_book(0, b0.book);
 	live.set_book(1, b1.book);
+	live.set_early_answer(0, b0.early_answer);
+	live.set_early_answer(1, b1.early_answer);
 	live.set_nonengine_timing(0, b0.timing);
 	live.set_nonengine_timing(1, b1.timing);
 	if(b0.params_set)

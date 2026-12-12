@@ -1325,6 +1325,16 @@ int LiveDuel::choose(BotLevel level) {
 			const bool from_deck = text.find("from your deck") != std::string::npos;
 			if(theirs <= 2 && from_deck)
 				margin = std::min(margin, 0.0);
+			// Any of their first two plays, answered with a non-engine card that stops it: unless the
+			// search rates using it clearly worse than holding it (12 Dec, Filippo: the bots kept hand
+			// traps rather than stop the first play. The search rated using one on the first play only
+			// 0.015 better than holding on average, over 30% of the time past the 0.03 margin, while
+			// self-play games where it was used there were won 8 points more often: the hands it
+			// imagines for them hold more starters than real ones, and a held hand trap still counts
+			// in full at the end of their turn.)
+			const CardRole& ur = eval_->role(d.player, use_code);
+			if(theirs <= 2 && early_answer_[d.player & 1] && use_code && (ur.hand_trap || !ur.engine))
+				margin = std::min(margin, -0.02);
 		}
 		// A non-engine card (hand trap, interrupting Set): what the learned timing says about using
 		// it now rather than holding it, added to the search's view (nonengine.h).
