@@ -12,6 +12,7 @@
 #include <cstring>
 #include <sstream>
 
+#include "eval_params.h"
 #include "json.h"
 #include "nonengine.h"
 #include "policy.h"
@@ -1332,8 +1333,11 @@ int LiveDuel::choose(BotLevel level) {
 			// self-play games where it was used there were won 8 points more often: the hands it
 			// imagines for them hold more starters than real ones, and a held hand trap still counts
 			// in full at the end of their turn.)
+			// (on by ygoe-cli arena --early-answer, or by the evaluator settings: early_answer, eval_params.h)
 			const CardRole& ur = eval_->role(d.player, use_code);
-			if(theirs <= 2 && early_answer_[d.player & 1] && use_code && (ur.hand_trap || !ur.engine))
+			const auto& ep = params_set_[d.player & 1] ? params_[d.player & 1] : db_.eval_params();
+			const bool early = early_answer_[d.player & 1] || (ep && ep->early_answer);
+			if(theirs <= 2 && early && use_code && (ur.hand_trap || !ur.engine))
 				margin = std::min(margin, -0.02);
 		}
 		// A non-engine card (hand trap, interrupting Set): what the learned timing says about using

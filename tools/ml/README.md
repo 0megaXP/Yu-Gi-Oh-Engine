@@ -72,6 +72,10 @@ committed to `data/`; rejected, it's remembered and not tested again.
   (`data/nonengine_values.json`: win rate when drawn early minus when not, for this deck's
   archetype against the other's), weighted by the games behind it (full from 300), within ±0.35.
   The first proposal is 5. Once the card values above have enough data, it can go back to 0.
+  (5 was rejected on 7 Dec; the current proposal has it at 0.)
+- `early_answer`: 1 = the first-plays answer rule (`engine/src/live.cpp`): a hand trap or other
+  non-engine card that stops one of the opponent's first two plays is used unless the search rates
+  holding it clearly better. Proposed on 12 Dec after 60 paired games at 0.532 ± 0.041.
 
 ## Non-engine (`engine/src/nonengine.h`)
 

@@ -13,6 +13,7 @@ bool EvalParams::parse(const std::string& text, std::string* err) {
 		return false;
 	}
 	hand_trap_prior = v["hand_trap_prior"].num(0);
+	early_answer = v["early_answer"].num(0) > 0.5;
 	return true;
 }
 
