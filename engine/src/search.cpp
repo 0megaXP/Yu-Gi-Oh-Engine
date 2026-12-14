@@ -629,7 +629,7 @@ void Searcher::run_out(Duel& d, uint32_t last_turn, std::vector<std::vector<uint
 }
 
 bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t player, int horizon_turns, double min_reward,
-                             bool lenient) {
+                             bool lenient, bool book) {
 	static const bool dbg = std::getenv("YGOE_DEFER_DEBUG") != nullptr;
 	// Replay the steps by labels; every step must still be available.
 	Duel d(db_, scripts_);
@@ -696,7 +696,16 @@ bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t playe
 		}
 		return best;
 	};
+	// (`book`: a play skipped, its choices skipped after it, up to the next play or chain window)
+	const bool keep = book;
+	auto is_filler = [&](uint32_t code) { return code && !eval_.role(player, code).engine; };
+	bool skipping = false;
 	for(const Step& s : t.steps) {
+		if(skipping) {
+			if(s.type != DecisionType::Idle && s.type != DecisionType::Chain && s.type != DecisionType::Battle)
+				continue;
+			skipping = false;
+		}
 		size_t sub_pick = SIZE_MAX;
 		if(lenient) {
 			// Pass windows the line does not answer (they appear or move when a response is dropped).
@@ -723,6 +732,26 @@ bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t playe
 				}
 				if(matches)
 					break;
+				// (`book`) the same card's effect asked the other way: a chain choice where the line was
+				// asked "Yes: ...?", or a "Yes: ...?" where it chose it in a chain
+				if(keep && s.code && dec.player == s.player &&
+				   ((s.kind == OptKind::Yes && dec.type == DecisionType::Chain) ||
+				    (s.type == DecisionType::Chain && s.kind == OptKind::Activate && dec.type == DecisionType::EffectYesNo))) {
+					size_t other = SIZE_MAX;
+					for(size_t o = 0; o < dec.options.size(); ++o) {
+						const Option& x = dec.options[o];
+						const bool same_card = x.code && db_.script_id(x.code) == db_.script_id(s.code);
+						if((dec.type == DecisionType::Chain && x.kind == OptKind::Activate && same_card) ||
+						   (dec.type == DecisionType::EffectYesNo && x.kind == OptKind::Yes && (same_card || !x.code)))
+							other = o;
+					}
+					if(other != SIZE_MAX) {
+						if(!take(other))
+							return false;
+						substituted = true;
+						break;
+					}
+				}
 				if(dec.type == DecisionType::Chain && p != SIZE_MAX) {
 					if(!take(p))
 						return false;
@@ -773,6 +802,19 @@ bool Searcher::replay_labels(const RootState& root, Trajectory& t, uint8_t playe
 		// A zone the line chose that isn't asked now (the order changed what is free): skip it.
 		if(lenient && s.type == DecisionType::Place && dec.type != DecisionType::Place)
 			continue;
+		// (`book`) a play of a filler card the hand doesn't have and nothing stands in for; or an
+		// optional effect not asked now: skipped, with its choices
+		if(lenient && keep && !d.ended() && sub_pick == SIZE_MAX && dec.player == s.player &&
+		   std::none_of(dec.options.begin(), dec.options.end(), [&](const Option& o) { return o.label == s.label; }) &&
+		   ((s.kind == OptKind::Yes && dec.type != DecisionType::EffectYesNo) ||
+		    ((s.type == DecisionType::Idle || s.type == DecisionType::Chain) && is_filler(s.code) &&
+		     (s.kind == OptKind::Summon || s.kind == OptKind::SpSummon || s.kind == OptKind::MSet || s.kind == OptKind::SSet ||
+		      s.kind == OptKind::Activate)))) {
+			if(dbg)
+				fprintf(stderr, "replay: '%s' skipped (not in this hand / not asked)\n", s.label.c_str());
+			skipping = true;
+			continue;
+		}
 		if(d.ended() || dec.options.empty() || dec.player != s.player)
 			return false;
 		size_t pick = SIZE_MAX;

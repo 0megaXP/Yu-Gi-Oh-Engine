@@ -143,6 +143,8 @@ rows = [row(n, 3 + k, "Top 8", f"p{i}{k}") for i, (n, c) in enumerate(zip("ABCDE
 rows += [row("Despia Branded", 60, "Top 4", "Despia One"), row("Despia Branded", 90, "Winner", "Despia Two")]  # (YGOPRODeck's order)
 json.dump(rows, open(sys.argv[1], "w"))
 PY
+# (a run on another day leaves lists under other names: start empty)
+rm -rf "$OUT/meta1" "$OUT/meta2"
 python3 tools/ml/meta.py --out-decks "$OUT/meta1" --out-lists "$OUT/meta1.json" --report "$OUT/meta1r.json" --cache "$OUT/meta-cache.json" > /dev/null
 python3 tools/ml/meta.py --out-decks "$OUT/meta2" --out-lists "$OUT/meta2.json" --report "$OUT/meta2r.json" --cache "$OUT/meta-cache.json" \
   --include "Branded Despia" > /dev/null

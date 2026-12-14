@@ -1041,7 +1041,19 @@ int LiveDuel::choose(BotLevel level) {
 	// own, else the one for most of its engine cards), each first play's line replayed here; the first
 	// that still works (and ends near the book's score) is the plan, the rest of the turn planned on
 	// from it when the entry was for part of the hand.
+	// (14 Dec: the line is no longer played at once. Played on 16 first turns, the book's lines failed on a
+	// card the hand doesn't have (the filler they were built with) or scored far below the book's own
+	// score, taken when the entry was built: the book played 5 of them, 2 with a weaker line of the entry
+	// (a Mulcharmy Fuwalos Normal Summoned as the whole turn). Now the first line that works here is a
+	// candidate of the turn goal below, played unless the search's own turn is clearly better there.)
+	struct BookPick {
+		Trajectory line;
+		BookLine bl;
+		bool exact = false;
+	};
+	std::optional<BookPick> book_pick;
 	if(books_[d.player] && level != BotLevel::Easy && duel_->turn() == 1 && d.player == duel_->turn_player() &&
+	   d.type == DecisionType::Idle && duel_->phase() == PHASE_MAIN1 &&
 	   acted_turn_[d.player] != duel_->turn() && book_turn_ != duel_->turn() && !cancel_ && !std::getenv("YGOE_NO_BOOK")) {
 		book_turn_ = duel_->turn();
 		std::vector<uint32_t> cards;
@@ -1070,8 +1082,15 @@ int LiveDuel::choose(BotLevel level) {
 			return ci && std::any_of(ci->effects.begin(), ci->effects.end(),
 			                         [](const EffectInfo& x) { return (x.category & 0x10000u) != 0; });  // (CATEGORY_DRAW)
 		});
-		for(size_t li = 0; e && li < e->lines.size(); ++li) {
+		for(size_t li = 0; e && li < e->lines.size() && !book_pick; ++li) {
 			const BookLine& bl = e->lines[li];
+			// A line the book itself rated well below its best: not a stand-in for it.
+			if(bl.clean + 0.1 < e->lines.front().clean) {
+				if(bdbg)
+					std::fprintf(stderr, "   opening book: line %zu (%.3f) is well below the entry's best (%.3f): no further lines\n", li + 1,
+					             bl.clean, e->lines.front().clean);
+				break;
+			}
 			// A pass while the hand could draw: the search decides, seeing the draws (`hand_draws`).
 			if(!bl.plays() && hand_draws) {
 				if(bdbg)
@@ -1100,7 +1119,8 @@ int LiveDuel::choose(BotLevel level) {
 			t.steps = book_steps_for(bl.steps, d.player);  // (built as player 0)
 			t.root = 0;
 			// (its score is checked after the planner adds the rest of the hand)
-			if(!searcher_->replay_labels(roots[0], t, d.player, 1, -1e9, true) || t.steps.empty()) {
+			// (the plays of the non-engine cards it was built with skipped when this hand doesn't have them)
+			if(!searcher_->replay_labels(roots[0], t, d.player, 1, -1e9, true, true) || t.steps.empty()) {
 				if(bdbg)
 					std::fprintf(stderr, "   opening book: line %zu (%s) doesn't work here\n", li + 1, bl.first.substr(0, 50).c_str());
 				continue;
@@ -1117,30 +1137,16 @@ int LiveDuel::choose(BotLevel level) {
 						break;
 					}
 				searcher_->improve_line(roots[0], t, d.player, cfg, secs, nullptr, 0, keep);
-				// (0.25: the book's score is an average over 12 samples of their hand; here it's one, with
-				// this hand's other cards)
-				if(t.reward + 0.25 < bl.clean) {
-					if(bdbg)
-						std::fprintf(stderr, "   opening book: line %zu ends at %.3f here, the book's %.3f\n", li + 1, t.reward, bl.clean);
-					continue;
-				}
+				// (its score is no longer checked against the book's: the book's was taken when the entry was
+				// built, with the value network of then, over 12 guesses of their hand; the turn goal below
+				// compares it with the search's own turn, the same way, now)
 			}
-			if(t.steps.front().player != d.player || !option_of(d, t.steps.front().label))
+			if(t.steps.empty() || t.steps.front().player != d.player || !option_of(d, t.steps.front().label))
 				continue;
-			rule(is_exact ? "opening-book" : "opening-book-part", "(search)", bl.first);
-			if(std::getenv("YGOE_BOT_DEBUG"))
+			if(bdbg)
 				std::fprintf(stderr, "   opening book (%s entry, line %zu): %s, book %.3f / here %.3f\n", is_exact ? "its own" : "part of the hand's",
 				             li + 1, bl.first.substr(0, 60).c_str(), bl.clean, t.reward);
-			book_line_ = bl;
-			book_player_ = d.player;
-			plan_ = t.steps;
-			plan_pos_ = 0;
-			plan_player_ = d.player;
-			int index = 0;
-			for(size_t i = 0; i < d.options.size(); ++i)
-				if(d.options[i].label == plan_.front().label)
-					index = static_cast<int>(i);
-			return index;
+			book_pick = BookPick{std::move(t), bl, is_exact};
 		}
 	}
 	auto out = searcher_->run(roots, d.player, cfg);
@@ -1626,7 +1632,7 @@ int LiveDuel::choose(BotLevel level) {
 	}
 	bool explored = false;
 	// Self-play exploration: early in the game, sometimes another well-explored move.
-	if(explore_p_ > 0 && !response && !opener_line && (d.type == DecisionType::Idle || d.type == DecisionType::Battle) &&
+	if(explore_p_ > 0 && !response && !opener_line && !book_pick && (d.type == DecisionType::Idle || d.type == DecisionType::Battle) &&
 	   explored_[d.player & 1]++ < explore_moves_ && std::uniform_real_distribution<double>(0, 1)(rng_) < explore_p_) {
 		const int most = out.moves.front().visits;
 		std::vector<const MoveStats*> other;
@@ -1678,6 +1684,12 @@ int LiveDuel::choose(BotLevel level) {
 						field += "P" + std::to_string(pl) + " " + db_.name(c.code) + opt(c) + "; ";
 		fprintf(stderr, "   hand: %s\n   field: %s\n", hand.c_str(), field.c_str());
 	}
+	bool book_considered = false;
+	auto play_book = [&](const BookPick& b) {
+		rule(b.exact ? "opening-book" : "opening-book-part", "(search)", b.bl.first);
+		book_line_ = b.bl;
+		book_player_ = d.player;
+	};
 	plan_.clear();
 	plan_pos_ = 0;
 	if(opener_line) {
@@ -1734,6 +1746,11 @@ int LiveDuel::choose(BotLevel level) {
 					double wins = 0, value = 0;
 				};
 				std::vector<Cand> cands;
+				// The opening book's line first: played unless another is clearly better (+0.02)
+				if(book_pick) {
+					cands.push_back({"the book's line", book_pick->line});
+					book_considered = true;
+				}
 				cands.push_back({"the planned turn", t});
 				// The deck's plan (its pieces): a deck whose going-second lines win looks harder for
 				// the win; one whose lines mostly only break the board and build (a grind deck) less.
@@ -1763,7 +1780,13 @@ int LiveDuel::choose(BotLevel level) {
 					if(cands[i].value > cands[pick_c].value + 0.02)
 						pick_c = i;
 				}
-				if(pick_c != 0) {
+				if(dbg && book_pick)
+					std::fprintf(stderr, "   opening book: %s\n", pick_c == 0 ? "its line is played" : (std::string(cands[pick_c].what) + " is clearly better").c_str());
+				if(book_pick && pick_c == 0)
+					play_book(*book_pick);
+				else if(book_pick)
+					rule("opening-book-beaten", book_pick->bl.first, cands[pick_c].what);
+				if(pick_c != 0 || book_pick) {
 					t = std::move(cands[pick_c].line);
 					t.root = std::min(t.root, roots.size() - 1);
 				}
@@ -1799,6 +1822,14 @@ int LiveDuel::choose(BotLevel level) {
 					plan_.clear(), plan_pos_ = 0;
 			}
 		}
+	}
+	// The book's line when the turn goal didn't weigh it (no plan made for this decision): played, as before.
+	if(book_pick && !book_considered) {
+		play_book(*book_pick);
+		plan_ = book_pick->line.steps;
+		plan_pos_ = 0;
+		plan_player_ = d.player;
+		want = plan_.front().label;
 	}
 	// A hand trap brought to the field without being material for a Synchro, Xyz or Link Summon
 	// (unused_summon), or Set: it stays in the hand unless the line clearly wants the body there

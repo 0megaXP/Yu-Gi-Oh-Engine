@@ -193,8 +193,13 @@ public:
 	// step is no longer available or the result scores below `min_reward`.
 	// With `lenient`, chain windows the steps don't answer are passed, and a "__decline__" step
 	// takes the decision's pass / "no" answer.
+	// With `book` too (an opening book's line: built with filler drawn from the deck's non-engine cards,
+	// a different hand each build), a play of a non-engine card this hand doesn't have is skipped with its
+	// choices,
+	// and so is an optional effect ("Yes: ...") that isn't asked; an effect asked the other way (a chain
+	// choice for a "Yes" step, or the reverse: two effects triggering together) is taken that way.
 	bool replay_labels(const RootState& root, Trajectory& t, uint8_t player, int horizon_turns, double min_reward,
-	                   bool lenient = false);
+	                   bool lenient = false, bool book = false);
 	// Removes `player`'s optional responses (chain activations, "use this effect?" yes) that add
 	// nothing: the line scores as well holding the card, e.g. a hand trap on your own card or
 	// on a monster that has already done its job. Holding the card keeps it for a better time.
